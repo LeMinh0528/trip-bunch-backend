@@ -1,0 +1,569 @@
+package api
+
+import (
+	"net/http"
+
+	"tripbunch/backend/internal/expense"
+	"tripbunch/backend/internal/history"
+	"tripbunch/backend/internal/itinerary"
+	"tripbunch/backend/internal/platform/apperr"
+	"tripbunch/backend/internal/platform/httpx"
+	"tripbunch/backend/internal/settlement"
+	"tripbunch/backend/internal/sync"
+	"tripbunch/backend/internal/trip"
+	"tripbunch/backend/internal/user"
+)
+
+type handlerFunc = func(http.ResponseWriter, *http.Request)
+
+// registerV1 wires every path + method of api/openapi.yaml (servers: /v1).
+// Stand-in until oapi-codegen strict-server replaces it (ADR-004): query parameters, request
+// bodies and X-Client-At are not read yet except where a handler says so.
+func registerV1(mux *http.ServeMux, s Services) {
+	public := func(pattern string, h handlerFunc) { mux.HandleFunc(pattern, h) }
+	private := func(pattern string, h handlerFunc) { mux.Handle(pattern, httpx.Auth(http.HandlerFunc(h))) }
+
+	// ── Auth ── (guest, oauth, refresh are security: [] in openapi)
+	public("POST /v1/auth/guest", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.User.AuthGuest(r.Context(), user.AuthGuestInput{})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	public("POST /v1/auth/oauth/{provider}", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.User.AuthOAuth(r.Context(), user.AuthOAuthInput{Provider: r.PathValue("provider")})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	public("POST /v1/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.User.AuthRefresh(r.Context(), user.AuthRefreshInput{})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/auth/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.User.AuthUpgrade(r.Context(), actor(r), user.AuthUpgradeInput{})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		err := s.User.Logout(r.Context(), actor(r), user.LogoutInput{})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+
+	// ── Me ──
+	private("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.User.GetMe(r.Context(), actor(r))
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("PATCH /v1/me", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.User.UpdateMe(r.Context(), actor(r), user.UpdateMeInput{})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("DELETE /v1/me", func(w http.ResponseWriter, r *http.Request) {
+		err := s.User.DeleteMe(r.Context(), actor(r), user.DeleteMeInput{})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("POST /v1/me/export", func(w http.ResponseWriter, r *http.Request) {
+		err := s.User.RequestExport(r.Context(), actor(r))
+		reply(w, r, http.StatusAccepted, nil, err)
+	})
+	private("GET /v1/me/export", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.User.GetExport(r.Context(), actor(r))
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("GET /v1/me/stats", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.Expense.GetMyStats(r.Context(), actor(r), expense.MyStatsInput{})
+		reply(w, r, http.StatusOK, out, err)
+	})
+
+	// ── Trips ──
+	private("GET /v1/trips", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.Trip.ListTrips(r.Context(), actor(r), trip.ListTripsInput{})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.Trip.CreateTrip(r.Context(), actor(r), trip.CreateTripInput{})
+		reply(w, r, http.StatusCreated, out, err) // 200 on idempotent replay
+	})
+	private("GET /v1/trips/{tripId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.GetTrip(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("PATCH /v1/trips/{tripId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.UpdateTrip(r.Context(), actor(r), trip.UpdateTripInput{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("DELETE /v1/trips/{tripId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		err := s.Trip.DeleteTrip(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("PUT /v1/trips/{tripId}/favorite", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		err := s.Trip.FavoriteTrip(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("DELETE /v1/trips/{tripId}/favorite", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		err := s.Trip.UnfavoriteTrip(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("POST /v1/trips/{tripId}/start", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.StartTrip(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips/{tripId}/end", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.EndTrip(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips/{tripId}/reopen", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.ReopenTrip(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips/{tripId}/archive", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.ArchiveTrip(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips/{tripId}/unarchive", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.UnarchiveTrip(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("GET /v1/trips/{tripId}/fx-rates", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.GetFxRates(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("PUT /v1/trips/{tripId}/fx-rates", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.UpdateFxRates(r.Context(), actor(r), trip.UpdateFxRatesInput{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("GET /v1/fx/reference", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.Trip.GetFxReference(r.Context(), actor(r))
+		reply(w, r, http.StatusOK, out, err)
+	})
+
+	// ── Members ──
+	private("GET /v1/trips/{tripId}/members", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.ListMembers(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips/{tripId}/members", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.AddPlaceholder(r.Context(), actor(r), trip.AddPlaceholderInput{TripID: id})
+		reply(w, r, http.StatusCreated, out, err) // 200 on idempotent replay
+	})
+	private("PATCH /v1/trips/{tripId}/members/{memberId}", func(w http.ResponseWriter, r *http.Request) {
+		tripID, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		memberID, ok := pathID(w, r, "memberId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.UpdateMember(r.Context(), actor(r), trip.UpdateMemberInput{TripID: tripID, MemberID: memberID})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("DELETE /v1/trips/{tripId}/members/{memberId}", func(w http.ResponseWriter, r *http.Request) {
+		tripID, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		memberID, ok := pathID(w, r, "memberId")
+		if !ok {
+			return
+		}
+		err := s.Trip.RemoveMember(r.Context(), actor(r), trip.MemberRef{TripID: tripID, MemberID: memberID})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("POST /v1/trips/{tripId}/leave", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		err := s.Trip.LeaveTrip(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("POST /v1/trips/{tripId}/transfer-owner", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		err := s.Trip.TransferOwner(r.Context(), actor(r), trip.TransferOwnerInput{TripID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("POST /v1/trips/{tripId}/members/{memberId}/link", func(w http.ResponseWriter, r *http.Request) {
+		tripID, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		memberID, ok := pathID(w, r, "memberId")
+		if !ok {
+			return
+		}
+		err := s.Trip.MergePlaceholder(r.Context(), actor(r), trip.MergePlaceholderInput{TripID: tripID, MemberID: memberID})
+		reply(w, r, http.StatusOK, nil, err)
+	})
+	private("POST /v1/trips/{tripId}/members/{memberId}/unassign", func(w http.ResponseWriter, r *http.Request) {
+		tripID, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		memberID, ok := pathID(w, r, "memberId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.UnassignMember(r.Context(), actor(r), trip.MemberRef{TripID: tripID, MemberID: memberID})
+		reply(w, r, http.StatusOK, out, err)
+	})
+
+	// ── Join ──
+	private("GET /v1/trips/{tripId}/join-link", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.GetJoinLink(r.Context(), actor(r), trip.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("GET /v1/join/{token}", func(w http.ResponseWriter, r *http.Request) {
+		token := r.PathValue("token")
+		if !joinToken(token) {
+			httpx.WriteError(w, r, apperr.New(apperr.JoinLinkInvalid, "join link is invalid"))
+			return
+		}
+		out, err := s.Trip.PreviewJoin(r.Context(), actor(r), trip.JoinTokenRef{Token: token})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/join/{token}/requests", func(w http.ResponseWriter, r *http.Request) {
+		token := r.PathValue("token")
+		if !joinToken(token) {
+			httpx.WriteError(w, r, apperr.New(apperr.JoinLinkInvalid, "join link is invalid"))
+			return
+		}
+		out, err := s.Trip.CreateJoinRequest(r.Context(), actor(r), trip.CreateJoinRequestInput{Token: token})
+		reply(w, r, http.StatusCreated, out, err)
+	})
+	private("GET /v1/trips/{tripId}/join-requests", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.ListJoinRequests(r.Context(), actor(r), trip.ListJoinRequestsInput{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("DELETE /v1/join-requests/{requestId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "requestId")
+		if !ok {
+			return
+		}
+		err := s.Trip.CancelJoinRequest(r.Context(), actor(r), trip.JoinRequestRef{RequestID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("POST /v1/join-requests/{requestId}/approve", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "requestId")
+		if !ok {
+			return
+		}
+		out, err := s.Trip.ApproveJoinRequest(r.Context(), actor(r), trip.JoinRequestRef{RequestID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/join-requests/{requestId}/reject", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "requestId")
+		if !ok {
+			return
+		}
+		err := s.Trip.RejectJoinRequest(r.Context(), actor(r), trip.JoinRequestRef{RequestID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+
+	// ── Itinerary ──
+	private("GET /v1/trips/{tripId}/itinerary", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		// Sau 1.0.0: merge visited_place_ids from checkin here (BACKEND §2.2 cross-domain read).
+		out, err := s.Itinerary.GetItinerary(r.Context(), actor(r), itinerary.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips/{tripId}/days", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Itinerary.AddDay(r.Context(), actor(r), itinerary.TripRef{TripID: id})
+		reply(w, r, http.StatusCreated, out, err)
+	})
+	private("PATCH /v1/trips/{tripId}/days/{dayId}", func(w http.ResponseWriter, r *http.Request) {
+		tripID, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		dayID, ok := pathID(w, r, "dayId")
+		if !ok {
+			return
+		}
+		out, err := s.Itinerary.UpdateDay(r.Context(), actor(r), itinerary.UpdateDayInput{TripID: tripID, DayID: dayID})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips/{tripId}/places", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Itinerary.CreatePlace(r.Context(), actor(r), itinerary.CreatePlaceInput{TripID: id})
+		reply(w, r, http.StatusCreated, out, err) // 200 on idempotent replay
+	})
+	private("PATCH /v1/places/{placeId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "placeId")
+		if !ok {
+			return
+		}
+		out, err := s.Itinerary.UpdatePlace(r.Context(), actor(r), itinerary.UpdatePlaceInput{PlaceID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("DELETE /v1/places/{placeId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "placeId")
+		if !ok {
+			return
+		}
+		err := s.Itinerary.DeletePlace(r.Context(), actor(r), itinerary.DeletePlaceInput{PlaceID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("PUT /v1/places/{placeId}/vote", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "placeId")
+		if !ok {
+			return
+		}
+		err := s.Itinerary.VotePlace(r.Context(), actor(r), itinerary.PlaceRef{PlaceID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("DELETE /v1/places/{placeId}/vote", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "placeId")
+		if !ok {
+			return
+		}
+		err := s.Itinerary.UnvotePlace(r.Context(), actor(r), itinerary.PlaceRef{PlaceID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("GET /v1/trips/{tripId}/budget", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Itinerary.GetBudget(r.Context(), actor(r), itinerary.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+
+	// ── Expenses ──
+	private("GET /v1/trips/{tripId}/expenses", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Expense.ListExpenses(r.Context(), actor(r), expense.ListExpensesInput{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips/{tripId}/expenses", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Expense.CreateExpense(r.Context(), actor(r), expense.CreateExpenseInput{TripID: id})
+		reply(w, r, http.StatusCreated, out, err) // 200 on idempotent replay
+	})
+	private("GET /v1/expenses/{expenseId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "expenseId")
+		if !ok {
+			return
+		}
+		out, err := s.Expense.GetExpense(r.Context(), actor(r), expense.ExpenseRef{ExpenseID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("PATCH /v1/expenses/{expenseId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "expenseId")
+		if !ok {
+			return
+		}
+		out, err := s.Expense.UpdateExpense(r.Context(), actor(r), expense.UpdateExpenseInput{ExpenseID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("DELETE /v1/expenses/{expenseId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "expenseId")
+		if !ok {
+			return
+		}
+		err := s.Expense.DeleteExpense(r.Context(), actor(r), expense.DeleteExpenseInput{ExpenseID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("GET /v1/expenses/{expenseId}/revisions", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "expenseId")
+		if !ok {
+			return
+		}
+		out, err := s.Expense.ListRevisions(r.Context(), actor(r), expense.ExpenseRef{ExpenseID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/expenses/preview-split", func(w http.ResponseWriter, r *http.Request) {
+		var in expense.SplitRequest // body is read: SplitRequest already mirrors SplitPreviewRequest
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err := s.Expense.PreviewSplit(r.Context(), actor(r), in)
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("GET /v1/trips/{tripId}/expense-summary", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Expense.GetSummary(r.Context(), actor(r), expense.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("GET /v1/trips/{tripId}/expense-stats", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Expense.GetStats(r.Context(), actor(r), expense.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+
+	// ── Settlements ──
+	private("GET /v1/trips/{tripId}/balances", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Settlement.GetBalances(r.Context(), actor(r), settlement.TripRef{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("GET /v1/trips/{tripId}/balances/{memberId}/breakdown", func(w http.ResponseWriter, r *http.Request) {
+		tripID, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		memberID, ok := pathID(w, r, "memberId")
+		if !ok {
+			return
+		}
+		out, err := s.Settlement.GetBalanceBreakdown(r.Context(), actor(r), settlement.MemberRef{TripID: tripID, MemberID: memberID})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("GET /v1/trips/{tripId}/settlements", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Settlement.GetPlan(r.Context(), actor(r), settlement.GetPlanInput{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/settlements/{settlementId}/mark-paid", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "settlementId")
+		if !ok {
+			return
+		}
+		out, err := s.Settlement.MarkPaid(r.Context(), actor(r), settlement.SettlementRef{SettlementID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/settlements/{settlementId}/unmark-paid", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "settlementId")
+		if !ok {
+			return
+		}
+		out, err := s.Settlement.UnmarkPaid(r.Context(), actor(r), settlement.SettlementRef{SettlementID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips/{tripId}/report.pdf", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Settlement.RequestReport(r.Context(), actor(r), settlement.TripRef{TripID: id})
+		reply(w, r, http.StatusAccepted, out, err)
+	})
+	private("GET /v1/reports/{jobId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "jobId")
+		if !ok {
+			return
+		}
+		out, err := s.Settlement.GetReport(r.Context(), actor(r), settlement.ReportRef{JobID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+
+	// ── History ──
+	private("GET /v1/trips/{tripId}/history", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.History.List(r.Context(), actor(r), history.ListInput{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+
+	// ── Sync ──
+	private("GET /v1/trips/{tripId}/changes", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		out, err := s.Sync.GetChanges(r.Context(), actor(r), sync.GetChangesInput{TripID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	// WSS /v1/ws is described in openapi info, not in paths (BACKEND §8). coder/websocket hub later.
+	private("GET /v1/ws", func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteError(w, r, apperr.NotImplementedYet("sync.Realtime"))
+	})
+
+	// Unknown /v1 path: the error envelope instead of net/http's plain-text 404.
+	mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteError(w, r, apperr.New(apperr.NotFound, "no such endpoint"))
+	})
+}

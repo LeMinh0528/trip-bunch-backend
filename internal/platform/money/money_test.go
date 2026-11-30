@@ -52,3 +52,14 @@ func TestConvertVectors(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRate(t *testing.T) {
+	for s, want := range map[string]bool{
+		"1": true, "25400.12345678": true, "9999999999.5": true,
+		"0": false, "0.000000001": false, "1.123456789": false, "10000000000": false, "-1": false, "1/3": false,
+	} {
+		if _, ok := ParseRate(s); ok != want {
+			t.Errorf("ParseRate(%q) ok = %v, want %v", s, ok, want)
+		}
+	}
+}

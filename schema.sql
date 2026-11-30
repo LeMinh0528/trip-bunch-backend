@@ -196,17 +196,17 @@ CREATE INDEX trip_status_history_trip_idx ON trip.trip_status_history (trip_id, 
 
 -- ───────────────────────── Itinerary ─────────────────────────
 
--- Ngày của trip (FR-MAP-01): sinh / cắt theo start_date, end_date khi trip.trip.created / dates_changed (đồng bộ).
+-- Ngày của trip (FR-MAP-01): sinh khi trip.trip.created / dates_changed (đồng bộ). Đổi ngày theo thứ tự (2026-11-26): Ngày i giữ id / note / place,
+-- date := start_date + (i − 1); dài hơn → thêm ngày trống ở cuối, ngắn hơn → bỏ ngày cuối; bỏ start_date → xoá hết. UNIQUE deferrable để dời ngày trong 1 transaction.
 CREATE TABLE itinerary.trip_days (
     id         uuid PRIMARY KEY,
     trip_id    uuid          NOT NULL REFERENCES trip.trips (id),
     date       date          NOT NULL,
-    title      varchar(100),
     note       varchar(2000),
     created_at timestamptz   NOT NULL DEFAULT now(),
     updated_at timestamptz   NOT NULL DEFAULT now(),
     version    int           NOT NULL DEFAULT 1,
-    UNIQUE (trip_id, date)
+    UNIQUE (trip_id, date) DEFERRABLE INITIALLY DEFERRED
 );
 
 -- Place trong một ngày hoặc Wishlist (day_id null), gồm mục ngân sách (kind = budget_item, FR-MAP-22).
@@ -214,7 +214,7 @@ CREATE TABLE itinerary.trip_days (
 CREATE TABLE itinerary.places (
     id                   uuid PRIMARY KEY,
     trip_id              uuid          NOT NULL REFERENCES trip.trips (id),
-    day_id               uuid          REFERENCES itinerary.trip_days (id),       -- null ⇒ Wishlist
+    day_id               uuid          REFERENCES itinerary.trip_days (id) ON DELETE SET NULL, -- null ⇒ Wishlist
     position             varchar(64)   COLLATE "C" NOT NULL,                       -- fractional index (FR-MAP-05)
     name                 varchar(200)  NOT NULL CHECK (length(btrim(name)) > 0),
     kind                 text          NOT NULL DEFAULT 'place' CHECK (kind IN ('place', 'budget_item')),
@@ -233,9 +233,11 @@ CREATE TABLE itinerary.places (
     updated_at           timestamptz   NOT NULL DEFAULT now(),
     deleted_at           timestamptz,
     version              int           NOT NULL DEFAULT 1,
-    -- giờ bắt đầu chỉ khi đã nằm trong một ngày; mục ngân sách luôn trong ngày, danh mục `other` (FR-MAP-22)
-    CHECK (planned_start_time IS NULL OR day_id IS NOT NULL),
-    CHECK (kind = 'place' OR (day_id IS NOT NULL AND category = 'other'))
+    -- version tại lần đổi cuối của từng field API ({"name": 3, "day_id": 5}; thiếu = chưa đổi từ lúc tạo): merge theo field
+    -- của PATCH (BR-MAP-02) — field gửi lên có field_versions > version gốc của client → 409, còn lại merge.
+    field_versions       jsonb         NOT NULL DEFAULT '{}',
+    -- mục ngân sách danh mục `other` (FR-MAP-22); day_id null chỉ khi trip chưa có ngày (service kiểm). Place Wishlist giữ được giờ bắt đầu (2026-11-26)
+    CHECK (kind = 'place' OR category = 'other')
 );
 CREATE INDEX places_trip_day_pos_idx ON itinerary.places (trip_id, day_id, position) WHERE deleted_at IS NULL;
 

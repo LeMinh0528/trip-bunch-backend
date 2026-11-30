@@ -1,4 +1,5 @@
-# Local/server secrets (BACKEND §15.1) — only .env.example is committed.
+# Local/server secrets (BACKEND §15.1) — only the *.example templates are committed.
 .env
 .env.*
 !.env.example
+!.env.alpha.example

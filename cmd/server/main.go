@@ -14,12 +14,21 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
+
 	"tripbunch/backend/internal/api"
 	"tripbunch/backend/internal/expense"
 	"tripbunch/backend/internal/history"
 	"tripbunch/backend/internal/itinerary"
+	"tripbunch/backend/internal/platform/auth"
 	"tripbunch/backend/internal/platform/config"
 	"tripbunch/backend/internal/platform/db"
+	"tripbunch/backend/internal/platform/events"
 	"tripbunch/backend/internal/settlement"
 	"tripbunch/backend/internal/sync"
 	"tripbunch/backend/internal/trip"
@@ -52,33 +61,67 @@ func run() error {
 
 	// Lower domains import upper ones (expense → trip, settlement → expense); trip gets its
 	// ports filled afterwards so it never imports them.
+	tokens := auth.NewTokens(cfg.JWTSigningKeys)
 	trips := trip.NewService(pool)
 	expenses := expense.NewService(pool, trips)
 	settlements := settlement.NewService(pool, trips, expenses)
 	trips.MemberRemoval = settlements
+	trips.StatusChanged = settlements.StatusChanged                                                      // trip.trip.status_changed → Settlement, same transaction (FR-SET-10/11)
+	trips.MemberMerged = func(ctx context.Context, tx pgx.Tx, tripID, from, to, actor uuid.UUID) error { // trip.member.merged (FR-MEM-05)
+		if err := expenses.MergeMember(ctx, tx, tripID, from, to, actor); err != nil {
+			return err
+		}
+		return settlements.MergeMember(ctx, tx, tripID, from, to, actor)
+	}
 	trips.BaseCurrency = expenses
+	users := user.NewService(pool, tokens, cfg.GoogleClientIDs)
+	trips.Users = users
+	trips.PublicBaseURL = cfg.PublicBaseURL
+	users.MergeTrips = trips.MergeUser // user.user.merged → Trip, same transaction (FR-USER-14)
 
+	itineraries := itinerary.NewService(pool, trips)
+	trips.DatesChanged = itineraries.DatesChanged // trip.trip.created / dates_changed → Itinerary, same transaction (FR-MAP-01)
+
+	expenses.TripDays = func(ctx context.Context, tx pgx.Tx, tripID uuid.UUID) ([]string, error) { // GET /me/stats day counts
+		ds, err := itineraries.SyncDays(ctx, tx, tripID, nil)
+		dates := make([]string, len(ds))
+		for i, d := range ds {
+			dates[i] = d.Date
+		}
+		return dates, err
+	}
+
+	syncs := sync.NewService(pool, trips, itineraries, expenses, settlements)
 	services := api.Services{
-		User:       user.NewService(pool),
+		User:       users,
 		Trip:       trips,
-		Itinerary:  itinerary.NewService(pool, trips),
+		Itinerary:  itineraries,
 		Expense:    expenses,
 		Settlement: settlements,
-		Sync:       sync.NewService(pool, trips),
+		Sync:       syncs,
+		Realtime:   sync.NewHub(syncs),
 		History:    history.NewService(pool, trips),
 	}
 
-	if cfg.Mode.RunsWorker() {
-		// TODO(worker): River client (riverqueue/river + riverpgxv5) with the outbox dispatch,
-		// history, report and periodic jobs (BACKEND §5); call riverClient.Stop on shutdown.
-		slog.Warn("worker requested but not implemented yet", "mode", cfg.Mode)
+	queue, err := startRiver(ctx, pool, services.History, cfg.Mode.RunsWorker())
+	if err != nil {
+		return err
 	}
+	events.Outbox = queue
+	defer func() { // finish running jobs (BACKEND §15.2); a no-op for the insert-only client
+		stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := queue.Stop(stopCtx); err != nil {
+			slog.Error("river stop", "err", err)
+		}
+	}()
 	if !cfg.Mode.RunsAPI() {
 		<-ctx.Done()
 		return nil
 	}
 
-	handler, err := api.NewHandler(services, cfg, pool)
+	go services.Realtime.Run(ctx) // LISTEN trip_events → /v1/ws subscribers (BACKEND §8)
+	handler, err := api.NewHandler(services, cfg, pool, tokens)
 	if err != nil {
 		return err
 	}
@@ -113,6 +156,35 @@ func run() error {
 		return fmt.Errorf("http shutdown: %w", err)
 	}
 	return nil
+}
+
+// startRiver migrates River's tables (river_job…, idempotent, every start) and returns the outbox client
+// (ADR-003, BACKEND §5). work = this process runs the workers (APP_MODE worker / all); otherwise it only inserts.
+func startRiver(ctx context.Context, pool *pgxpool.Pool, hist *history.Service, work bool) (*river.Client[pgx.Tx], error) {
+	driver := riverpgxv5.New(pool)
+	migrator, err := rivermigrate.New(driver, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := migrator.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		return nil, fmt.Errorf("river migrate: %w", err)
+	}
+	workers := river.NewWorkers()
+	river.AddWorker(workers, &history.Worker{S: hist})
+	rc := &river.Config{Workers: workers, Logger: slog.Default()}
+	if work {
+		rc.Queues = map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 10}}
+	}
+	client, err := river.NewClient(driver, rc)
+	if err != nil {
+		return nil, err
+	}
+	if work {
+		if err := client.Start(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return client, nil
 }
 
 // newLogger writes JSON lines and masks sensitive fields (BACKEND §7 Log).

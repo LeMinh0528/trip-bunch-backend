@@ -28,7 +28,6 @@ const (
 	UpgradeRequired   Code = "UPGRADE_REQUIRED"
 	RateLimited       Code = "RATE_LIMITED"
 
-	// Not in BACKEND_CONTRACTS §1.1 / openapi ErrorCode yet: add them there before release.
 	Internal       Code = "INTERNAL"
 	NotImplemented Code = "NOT_IMPLEMENTED"
 )

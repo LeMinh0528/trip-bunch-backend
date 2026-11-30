@@ -1,5 +1,7 @@
-# One file for prod (Lightsail) and local/staging (BACKEND §15.2).
+# One file for prod (Lightsail), local and alpha (BACKEND §15.2, ADR-017).
 #   local: docker compose --profile local up --build
+#   alpha: docker compose -p tripbunch-alpha --env-file .env.alpha --profile tunnel up -d --build
+#          (.env.alpha sets APP_ENV_FILE / SERVER_PORT / POSTGRES_PORT so it runs next to local)
 #   prod:  docker compose --profile tunnel up -d   (S3 = AWS, no MinIO)
 services:
   server:
@@ -8,12 +10,12 @@ services:
     env_file:
       - path: .env
         required: false
-      - path: .env.local
+      - path: ${APP_ENV_FILE:-.env.local}
         required: false
     environment:
       DATABASE_URL: postgres://tripbunch:${POSTGRES_PASSWORD:-tripbunch}@postgres:5432/tripbunch?sslmode=disable
     ports:
-      - "127.0.0.1:8080:8080" # local access only; in prod traffic comes through cloudflared
+      - "127.0.0.1:${SERVER_PORT:-8080}:8080" # local access only; in prod traffic comes through cloudflared
     depends_on:
       postgres:
         condition: service_healthy
@@ -33,7 +35,7 @@ services:
       # Runs only when the data volume is empty. To reset: docker compose down -v
       - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U tripbunch -d tripbunch"]
       interval: 5s
@@ -43,7 +45,9 @@ services:
 
   minio:
     profiles: ["local"]
-    image: minio/minio:latest # ponytail: unpinned dev-only image; pin a RELEASE tag if it ever breaks
+    # minio/minio was removed from Docker Hub/Quay (2026); Chainguard rebuilds the same MinIO binary.
+    image: cgr.dev/chainguard/minio:latest
+    user: "0" # image runs as uid 65532 but the named volume is root-owned; dev-only, bound to 127.0.0.1
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: minioadmin

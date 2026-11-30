@@ -5,8 +5,11 @@ Go modular monolith. Design: `docs/architecture/BACKEND.md`; API contract: `api/
 ## State
 
 - Real: money (`internal/platform/money`, `internal/expense/split.go`, `internal/settlement/settle.go`) with the shared vectors in `testdata/vectors/`; config, middleware chain, error envelope; `/healthz`, `/readyz`, `/.well-known/*`, `/i/{token}`.
-- Placeholder: every `/v1` route is wired to its domain service and returns `501 NOT_IMPLEMENTED`. Auth only checks that a bearer token is present; it does not verify it yet.
-- Not built yet: River worker, sqlc queries, oapi-codegen, rate limit, realtime `/v1/ws`.
+- Real `/v1`: auth (incl. `transfer_guest_data`), `/me` read, trips (incl. end / reopen), members (incl. merge placeholder), join, fx, itinerary, expenses + stats, balances / settlement plan / mark-paid, history, `/changes` and realtime `/v1/ws`.
+- Still `501`: `PATCH`/`DELETE /me`, data export, PDF report (`/report.pdf`, `/reports/{id}`).
+- River (ADR-003): every process migrates River's tables (`river_job`, … in `public`) at startup; `APP_MODE=all` (default) or `worker` also runs the workers (History). Domain events go on the outbox with `events.Publish` in the writer's transaction (`internal/platform/events`). No periodic jobs yet (change_log 30-day cleanup, guest 90-day cleanup, auto `planning → ongoing`).
+- Not built yet: sqlc queries, oapi-codegen.
+- DB tests: `TEST_DATABASE_URL="postgres://tripbunch:tripbunch@localhost:5432/tripbunch?sslmode=disable" go test ./...` (rows are cleaned up).
 
 ## First run
 
@@ -23,4 +26,5 @@ Run the server on the host instead: `docker compose up -d postgres`, then `set -
 
 - Schema change: edit `schema.sql`, then `docker compose down -v && docker compose up -d postgres` (the init script runs only on an empty volume).
 - MinIO console: http://localhost:9001 (minioadmin/minioadmin); create the `S3_BUCKET` bucket there.
+- Alpha (ADR-017), next to local: `cp .env.alpha.example .env.alpha`, then `docker compose -p tripbunch-alpha --env-file .env.alpha --profile tunnel up -d --build`. Step by step: `docs/operations/SETUP_LOCAL_ALPHA.md`.
 - Prod: `docker compose --profile tunnel up -d` with `.env` (chmod 600) on the box, `S3_ENDPOINT` empty (BACKEND §15.2).

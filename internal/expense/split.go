@@ -78,9 +78,9 @@ func ComputeSplit(req SplitRequest) (SplitResult, error) {
 	}
 	rate := big.NewRat(1, 1)
 	if req.FxRate != "" || req.Currency != req.BaseCurrency {
-		r, ok := money.ParseDecimal(req.FxRate)
-		if !ok || r.Sign() <= 0 {
-			fields["fx_rate"] = "must be a decimal > 0"
+		r, ok := money.ParseRate(req.FxRate)
+		if !ok {
+			fields["fx_rate"] = "must be a decimal > 0 with at most 8 decimal places"
 		} else {
 			rate = r
 		}

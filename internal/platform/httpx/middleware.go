@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"tripbunch/backend/internal/platform/apperr"
+	"tripbunch/backend/internal/platform/auth"
 	"tripbunch/backend/internal/platform/config"
 )
 
@@ -125,18 +126,25 @@ func AppVersion(minAndroid, minIOS *config.Version) func(http.Handler) http.Hand
 	}
 }
 
-// Auth guards one route: a request without "Authorization: Bearer <token>" gets 401.
+// Auth guards one route: the bearer token must be a valid access token (auth.Tokens.Verify);
+// the caller is then put in the context as auth.Actor. Anything else → 401.
 //
-// ponytail: the token is NOT verified and no auth.Actor is put in the context yet, so every
-// service sees a zero Actor. Before any handler does real work: verify the EdDSA JWT
-// (golang-jwt/jwt/v5, keys from config.JWTSigningKeys, kid header) and call auth.WithActor.
-func Auth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || strings.TrimSpace(token) == "" {
-			WriteError(w, r, apperr.New(apperr.Unauthenticated, "missing bearer token"))
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+// ponytail: stateless check, no DB hit, so a logged-out session's access token works until it
+// expires (≤ 1h). Look up user.sessions here if instant revocation is ever needed.
+func Auth(verify func(token string) (auth.Actor, error)) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok || strings.TrimSpace(token) == "" {
+				WriteError(w, r, apperr.New(apperr.Unauthenticated, "missing bearer token"))
+				return
+			}
+			a, err := verify(token)
+			if err != nil {
+				WriteError(w, r, apperr.New(apperr.Unauthenticated, "invalid or expired access token"))
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(auth.WithActor(r.Context(), a)))
+		})
+	}
 }

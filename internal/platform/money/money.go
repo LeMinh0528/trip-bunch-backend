@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 )
 
 // Money is an amount in the currency's minor unit (VND 0 decimals, USD 2…).
@@ -41,6 +42,22 @@ func ParseDecimal(s string) (*big.Rat, bool) {
 		return nil, false
 	}
 	return new(big.Rat).SetString(s)
+}
+
+// ParseRate parses an fx rate: a Decimal > 0 that fits numeric(18,8) — ≤ 10 integer digits, ≤ 8 decimals.
+func ParseRate(s string) (*big.Rat, bool) {
+	intDigits, decimals := len(s), 0
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		intDigits, decimals = i, len(s)-i-1
+	}
+	if intDigits > 10 || decimals > 8 {
+		return nil, false
+	}
+	r, ok := ParseDecimal(s)
+	if !ok || r.Sign() <= 0 {
+		return nil, false
+	}
+	return r, true
 }
 
 // RoundHalfEven rounds r to the nearest integer, ties to the even neighbour (banker's rounding).

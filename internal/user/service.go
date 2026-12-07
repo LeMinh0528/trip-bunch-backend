@@ -1,8 +1,9 @@
 // Package user is the User domain (Domain Requirements §1): sign-in, sessions, profile,
 // account deletion and personal data export.
 //
-// Real: guest / Google sign-in, refresh rotation with reuse detection, upgrade (without
-// transfer_guest_data), logout, GET /me (BACKEND §7, §12.1). The rest returns NOT_IMPLEMENTED.
+// Real: guest / Google sign-in, refresh rotation with reuse detection, upgrade (409 IDENTITY_IN_USE
+// when the Google identity is taken, no transfer), logout, GET /me, the 90-day guest cleanup job (BACKEND §7, §12.1). The rest
+// returns NOT_IMPLEMENTED.
 // Queries are inline pgx until sqlc lands (BACKEND §1).
 package user
 
@@ -42,10 +43,10 @@ type Service struct {
 	google     *oidc.IDTokenVerifier
 	googleAuds []string // GOOGLE_CLIENT_IDS: Android, iOS, web of this environment
 
-	// MergeTrips is Trip's synchronous handler of user.user.merged {from_user_id, to_user_id} (FR-USER-14),
-	// run in the upgrade transaction. Set by cmd/server to trip.Service.MergeUser: a func, not an import,
-	// because Trip depends on User and never the reverse (BACKEND §2.2). Stands in for platform/events.
-	MergeTrips func(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, guestName string) error
+	// RemoveTrips is Trip's synchronous handler of user.user.deleted (FR-USER-09, FR-USER-15): set by
+	// cmd/server to trip.Service.RemoveUser. A func, not an import, because Trip depends on User and never
+	// the reverse (BACKEND §2.2). Stands in for platform/events.
+	RemoveTrips func(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error
 }
 
 func NewService(pool *pgxpool.Pool, tokens *auth.Tokens, googleClientIDs []string) *Service {
@@ -94,9 +95,8 @@ type (
 		Locale      string `json:"locale"`
 	}
 	AuthUpgradeInput struct { // UpgradeRequest
-		Provider          string `json:"provider"`
-		IDToken           string `json:"id_token"`
-		TransferGuestData bool   `json:"transfer_guest_data"`
+		Provider string `json:"provider"`
+		IDToken  string `json:"id_token"`
 	}
 	AuthRefreshInput struct { // RefreshRequest
 		RefreshToken string `json:"refresh_token"`
@@ -215,9 +215,7 @@ func (s *Service) AuthRefresh(ctx context.Context, in AuthRefreshInput) (AuthSes
 		if _, err := tx.Exec(ctx, `UPDATE "user".sessions SET revoked_at = now(), last_used_at = now() WHERE id = $1`, sid); err != nil {
 			return err
 		}
-		u, err := scanUser(tx.QueryRow(ctx, `
-			UPDATE "user".users u SET last_active_at = now()
-			WHERE u.id = $1 AND u.deleted_at IS NULL RETURNING `+userCols, uid))
+		u, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM "user".users u WHERE u.id = $1 AND u.deleted_at IS NULL`, uid))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errSession
 		}
@@ -235,7 +233,7 @@ func (s *Service) AuthRefresh(ctx context.Context, in AuthRefreshInput) (AuthSes
 }
 
 // AuthUpgrade attaches a Google identity to the guest's own user_id (FR-USER-13). If that
-// identity already belongs to another account → 409 IDENTITY_IN_USE (FR-USER-14).
+// identity already belongs to another account → 409 IDENTITY_IN_USE and nothing changes (FR-USER-14).
 func (s *Service) AuthUpgrade(ctx context.Context, actor auth.Actor, in AuthUpgradeInput) (AuthSession, error) {
 	f := map[string]string{}
 	if in.Provider != "google" {
@@ -265,14 +263,10 @@ func (s *Service) AuthUpgrade(ctx context.Context, actor auth.Actor, in AuthUpgr
 			return apperr.Validation(map[string]string{"provider": "account is already signed in with Google"})
 		}
 
-		owner, err := userByIdentity(ctx, tx, "google", g.sub)
-		switch {
-		case err == nil && !in.TransferGuestData:
-			return &apperr.Error{Code: apperr.IdentityInUse, Message: "this Google account already has TripBunch data",
-				Details: map[string]any{"provider": "google", "display_name": owner.DisplayName, "email": owner.Email}}
+		// Checked before any write: the guest and its data stay untouched.
+		switch _, err := userByIdentity(ctx, tx, "google", g.sub); {
 		case err == nil:
-			out, err = s.transferGuest(ctx, tx, actor, me, owner)
-			return err
+			return apperr.New(apperr.IdentityInUse, "this Google account already has TripBunch data")
 		case !errors.Is(err, pgx.ErrNoRows):
 			return err
 		}
@@ -306,35 +300,6 @@ func (s *Service) AuthUpgrade(ctx context.Context, actor auth.Actor, in AuthUpgr
 		return err
 	})
 	return out, err
-}
-
-// transferGuest moves the guest's trips to owner, the account that already holds the Google identity,
-// then deletes the guest and signs in as owner (FR-USER-14, SEQUENCE_DIAGRAMS §9). One transaction:
-// any error rolls everything back and the guest session stays.
-func (s *Service) transferGuest(ctx context.Context, tx pgx.Tx, actor auth.Actor, guest, owner User) (AuthSession, error) {
-	var device string
-	err := tx.QueryRow(ctx, `SELECT device_id FROM "user".sessions WHERE id = $1 AND revoked_at IS NULL`, actor.SessionID).Scan(&device)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return AuthSession{}, errSession
-	}
-	if err != nil {
-		return AuthSession{}, err
-	}
-	if err := s.MergeTrips(ctx, tx, guest.ID, owner.ID, guest.DisplayName); err != nil {
-		return AuthSession{}, err
-	}
-	for _, q := range []string{
-		`UPDATE "user".sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
-		`DELETE FROM "user".auth_identities WHERE user_id = $1`, // the device_id must not reopen the deleted guest
-		`UPDATE "user".users SET deleted_at = now(), updated_at = now(), version = version + 1 WHERE id = $1`,
-	} {
-		if _, err := tx.Exec(ctx, q, guest.ID); err != nil {
-			return AuthSession{}, err
-		}
-	}
-	// No user.user.deleted: the guest is no member anywhere now (BACKEND §12.1).
-	// TODO(worker): publish user.user.merged {from_user_id, to_user_id} through the River outbox for History (BACKEND §5).
-	return s.newSession(ctx, tx, owner, device, uuid.Nil)
 }
 
 // DisplayNames returns the account names of ids for Trip (member names, FR-MEM-04 checks). Deleted
@@ -429,6 +394,11 @@ func (s *Service) newSession(ctx context.Context, tx pgx.Tx, u User, device stri
 	sid := uuid.Must(uuid.NewV7())
 	if family == uuid.Nil {
 		family = sid
+	}
+	// Every session issued (guest, Google, refresh, upgrade) counts as activity: the guest cleanup reads
+	// last_active_at (FR-USER-15). The app refreshes at least once per hour of use, so opening the app counts.
+	if _, err := tx.Exec(ctx, `UPDATE "user".users SET last_active_at = now() WHERE id = $1`, u.ID); err != nil {
+		return AuthSession{}, err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO "user".sessions (id, user_id, device_id, refresh_token_hash, family_id, expires_at)

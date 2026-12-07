@@ -23,7 +23,7 @@ import (
 	"tripbunch/backend/internal/user"
 )
 
-// Delta pull + realtime on a real Postgres (TEST_DATABASE_URL, see internal/trip/merge_test.go).
+// Delta pull + realtime on a real Postgres (TEST_DATABASE_URL, see internal/trip/remove_test.go).
 // Rows are created through trip.Service and deleted in t.Cleanup.
 
 func setup(t *testing.T) (*Service, *trip.Service, *pgxpool.Pool) {

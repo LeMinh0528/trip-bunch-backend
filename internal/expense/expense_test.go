@@ -20,7 +20,7 @@ import (
 	"tripbunch/backend/internal/user"
 )
 
-// Service tests on a real Postgres (TEST_DATABASE_URL, see internal/trip/merge_test.go); rows are deleted in
+// Service tests on a real Postgres (TEST_DATABASE_URL, see internal/trip/remove_test.go); rows are deleted in
 // t.Cleanup.
 
 type env struct {

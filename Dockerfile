@@ -1,6 +1,6 @@
 # Multi-stage build, linux/amd64 only (Lightsail has no ARM, ADR-016). Build context: backend/.
 # Needs go.sum: run `go mod tidy` once before the first build.
-FROM --platform=linux/amd64 golang:1.25-bookworm AS build
+FROM --platform=linux/amd64 golang:1.26-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

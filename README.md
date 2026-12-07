@@ -5,7 +5,7 @@ Go modular monolith. Design: `docs/architecture/BACKEND.md`; API contract: `api/
 ## State
 
 - Real: money (`internal/platform/money`, `internal/expense/split.go`, `internal/settlement/settle.go`) with the shared vectors in `testdata/vectors/`; config, middleware chain, error envelope; `/healthz`, `/readyz`, `/.well-known/*`, `/i/{token}`.
-- Real `/v1`: auth (incl. `transfer_guest_data`), `/me` read, trips (incl. end / reopen), members (incl. merge placeholder), join, fx, itinerary, expenses + stats, balances / settlement plan / mark-paid, history, `/changes` and realtime `/v1/ws`.
+- Real `/v1`: auth (upgrade → `409 IDENTITY_IN_USE` when the Google identity is taken; no guest-data transfer), `/me` read, trips (incl. end / reopen), members (incl. merge placeholder), join, fx, itinerary, expenses + stats, balances / settlement plan / mark-paid, history, `/changes` and realtime `/v1/ws`.
 - Still `501`: `PATCH`/`DELETE /me`, data export, PDF report (`/report.pdf`, `/reports/{id}`).
 - River (ADR-003): every process migrates River's tables (`river_job`, … in `public`) at startup; `APP_MODE=all` (default) or `worker` also runs the workers (History). Domain events go on the outbox with `events.Publish` in the writer's transaction (`internal/platform/events`). No periodic jobs yet (change_log 30-day cleanup, guest 90-day cleanup, auto `planning → ongoing`).
 - Not built yet: sqlc queries, oapi-codegen.

@@ -380,19 +380,25 @@ func (s *Service) DeleteTrip(ctx context.Context, actor auth.Actor, in TripRef) 
 		if err != nil {
 			return err
 		}
-		if err := publish(ctx, tx, in.TripID, "trip.trip.deleted", &a.MemberID, in.TripID, nil); err != nil {
-			return err
-		}
-		var version int
-		if err := tx.QueryRow(ctx, `UPDATE trip.trips SET deleted_at = now(), updated_at = now(), version = version + 1
-			WHERE id = $1 RETURNING version`, in.TripID).Scan(&version); err != nil {
-			return err
-		}
-		if err := cancelPendingRequests(ctx, tx, in.TripID); err != nil {
-			return err
-		}
-		return changelog.Append(ctx, tx, in.TripID, "trips", in.TripID, "delete", &version)
+		return s.softDelete(ctx, tx, in.TripID, &a.MemberID)
 	})
+}
+
+// softDelete sets the tombstone, cancels pending join requests and publishes trip.trip.deleted (actor nil =
+// "Hệ thống", e.g. the guest cleanup of FR-USER-15).
+func (s *Service) softDelete(ctx context.Context, tx pgx.Tx, tripID uuid.UUID, actor *uuid.UUID) error {
+	if err := publish(ctx, tx, tripID, "trip.trip.deleted", actor, tripID, nil); err != nil {
+		return err
+	}
+	var version int
+	if err := tx.QueryRow(ctx, `UPDATE trip.trips SET deleted_at = now(), updated_at = now(), version = version + 1
+		WHERE id = $1 RETURNING version`, tripID).Scan(&version); err != nil {
+		return err
+	}
+	if err := cancelPendingRequests(ctx, tx, tripID); err != nil {
+		return err
+	}
+	return changelog.Append(ctx, tx, tripID, "trips", tripID, "delete", &version)
 }
 
 func cancelPendingRequests(ctx context.Context, tx pgx.Tx, tripID uuid.UUID) error {

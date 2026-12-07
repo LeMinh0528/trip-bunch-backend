@@ -21,7 +21,7 @@ import (
 )
 
 // Writes through the real services with the River worker running in-process; the worker fills
-// history.history_entries (TEST_DATABASE_URL, see internal/trip/merge_test.go). Rows are deleted in t.Cleanup.
+// history.history_entries (TEST_DATABASE_URL, see internal/trip/remove_test.go). Rows are deleted in t.Cleanup.
 func TestHistoryFromEvents(t *testing.T) {
 	url := os.Getenv("TEST_DATABASE_URL")
 	if url == "" {

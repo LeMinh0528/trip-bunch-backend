@@ -13,7 +13,7 @@ import (
 	"tripbunch/backend/internal/user"
 )
 
-// Service-level tests on a real Postgres (TEST_DATABASE_URL, see merge_test.go). Service methods run their
+// Service-level tests on a real Postgres (TEST_DATABASE_URL, see remove_test.go). Service methods run their
 // own transactions, so each test deletes what it created in t.Cleanup.
 
 func testService(t *testing.T) (*Service, *pgxpool.Pool) {

@@ -14,7 +14,7 @@ import (
 	"tripbunch/backend/internal/user"
 )
 
-// Service-level tests on a real Postgres (TEST_DATABASE_URL, see internal/trip/merge_test.go). Rows are
+// Service-level tests on a real Postgres (TEST_DATABASE_URL, see internal/trip/remove_test.go). Rows are
 // created through the services and deleted in t.Cleanup.
 
 type env struct {

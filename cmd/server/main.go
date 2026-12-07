@@ -77,7 +77,7 @@ func run() error {
 	users := user.NewService(pool, tokens, cfg.GoogleClientIDs)
 	trips.Users = users
 	trips.PublicBaseURL = cfg.PublicBaseURL
-	users.MergeTrips = trips.MergeUser // user.user.merged → Trip, same transaction (FR-USER-14)
+	users.RemoveTrips = trips.RemoveUser // user.user.deleted → Trip, same transaction (FR-USER-09/15)
 
 	itineraries := itinerary.NewService(pool, trips)
 	trips.DatesChanged = itineraries.DatesChanged // trip.trip.created / dates_changed → Itinerary, same transaction (FR-MAP-01)
@@ -103,7 +103,7 @@ func run() error {
 		History:    history.NewService(pool, trips),
 	}
 
-	queue, err := startRiver(ctx, pool, services.History, cfg.Mode.RunsWorker())
+	queue, err := startRiver(ctx, pool, services.History, users, cfg.Mode.RunsWorker())
 	if err != nil {
 		return err
 	}
@@ -159,8 +159,9 @@ func run() error {
 }
 
 // startRiver migrates River's tables (river_job…, idempotent, every start) and returns the outbox client
-// (ADR-003, BACKEND §5). work = this process runs the workers (APP_MODE worker / all); otherwise it only inserts.
-func startRiver(ctx context.Context, pool *pgxpool.Pool, hist *history.Service, work bool) (*river.Client[pgx.Tx], error) {
+// (ADR-003, BACKEND §5). work = this process runs the workers and the periodic guest cleanup (APP_MODE worker /
+// all); otherwise it only inserts.
+func startRiver(ctx context.Context, pool *pgxpool.Pool, hist *history.Service, users *user.Service, work bool) (*river.Client[pgx.Tx], error) {
 	driver := riverpgxv5.New(pool)
 	migrator, err := rivermigrate.New(driver, nil)
 	if err != nil {
@@ -171,9 +172,13 @@ func startRiver(ctx context.Context, pool *pgxpool.Pool, hist *history.Service, 
 	}
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &history.Worker{S: hist})
+	river.AddWorker(workers, &user.CleanupWorker{S: users})
 	rc := &river.Config{Workers: workers, Logger: slog.Default()}
 	if work {
 		rc.Queues = map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 10}}
+		// Guest cleanup once a day (FR-USER-15); River runs periodic jobs on the elected leader only.
+		rc.PeriodicJobs = []*river.PeriodicJob{river.NewPeriodicJob(river.PeriodicInterval(24*time.Hour),
+			func() (river.JobArgs, *river.InsertOpts) { return user.CleanupArgs{}, nil }, &river.PeriodicJobOpts{RunOnStart: true})}
 	}
 	client, err := river.NewClient(driver, rc)
 	if err != nil {

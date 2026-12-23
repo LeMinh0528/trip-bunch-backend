@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"tripbunch/backend/internal/chat"
 	"tripbunch/backend/internal/expense"
 	"tripbunch/backend/internal/itinerary"
 	"tripbunch/backend/internal/platform/apperr"
@@ -32,6 +33,7 @@ type Service struct {
 	itinerary *itinerary.Service
 	expenses  *expense.Service
 	settles   *settlement.Service
+	chat      *chat.Service
 	loaders   map[string]loader
 	order     []string // snapshot order: parents before children
 }
@@ -50,8 +52,8 @@ type viewer struct {
 	tripID, userID, memberID uuid.UUID
 }
 
-func NewService(pool *pgxpool.Pool, trips *trip.Service, itin *itinerary.Service, exp *expense.Service, st *settlement.Service) *Service {
-	s := &Service{pool: pool, trips: trips, itinerary: itin, expenses: exp, settles: st}
+func NewService(pool *pgxpool.Pool, trips *trip.Service, itin *itinerary.Service, exp *expense.Service, st *settlement.Service, ch *chat.Service) *Service {
+	s := &Service{pool: pool, trips: trips, itinerary: itin, expenses: exp, settles: st, chat: ch}
 	// One entry per ChangeEntity (BACKEND §4.2).
 	s.loaders = map[string]loader{
 		"trips": func(ctx context.Context, tx pgx.Tx, v viewer, _ []uuid.UUID) (map[uuid.UUID]entry, error) {
@@ -110,6 +112,15 @@ func NewService(pool *pgxpool.Pool, trips *trip.Service, itin *itinerary.Service
 			out := make(map[uuid.UUID]entry, len(vs))
 			for _, pv := range vs {
 				out[pv.PlaceID] = entry{data: pv}
+			}
+			return out, err
+		},
+		// Delta pull / realtime only, never called with ids nil: not in s.order (chat loads via GET /messages).
+		"chat_messages": func(ctx context.Context, tx pgx.Tx, v viewer, ids []uuid.UUID) (map[uuid.UUID]entry, error) {
+			ms, err := s.chat.SyncMessages(ctx, tx, v.tripID, ids)
+			out := make(map[uuid.UUID]entry, len(ms))
+			for _, m := range ms {
+				out[m.ID] = entry{m, &m.Version}
 			}
 			return out, err
 		},

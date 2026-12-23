@@ -4,13 +4,14 @@
 -- Phạm vi 1.0.0 (PDS §5): User (gồm yêu cầu xuất dữ liệu), Trip (trip + thành viên + tham gia + tỉ giá + lịch sử trạng thái),
 -- Itinerary (ngày, place gồm Wishlist, "Muốn đi"; không check-in), Expense, Settlement, History, Platform (change_log).
 -- PDF tổng kết không có bảng: trạng thái nằm ở River job trip_report (BACKEND.md §9). Không có bảng của phần "Sau 1.0.0":
--- cài đặt thông báo, push token, nhắc trước chuyến đi, check-in, chat.
+-- cài đặt thông báo, push token, nhắc trước chuyến đi, check-in. Chat chỉ bản text (CHAT.md, SERVER_DATA_MODEL.md §11).
 -- Quy ước (Data Contracts §1): id = UUID v7 (client sinh được); tiền = bigint minor unit + char(3);
 -- tỉ giá numeric(18,8); thời gian timestamptz UTC; bảng sửa được offline có version + deleted_at.
 -- Enum viết bằng text + CHECK để thêm giá trị không cần ALTER TYPE.
 -- FK chéo schema chỉ cho trip_id và member_id (Data Contracts §1.1); user_id không có FK chéo.
 
 DROP SCHEMA IF EXISTS platform CASCADE;
+DROP SCHEMA IF EXISTS chat CASCADE;
 DROP SCHEMA IF EXISTS history CASCADE;
 DROP SCHEMA IF EXISTS settlement CASCADE;
 DROP SCHEMA IF EXISTS expense CASCADE;
@@ -26,6 +27,7 @@ CREATE SCHEMA itinerary;
 CREATE SCHEMA expense;
 CREATE SCHEMA settlement;
 CREATE SCHEMA history;
+CREATE SCHEMA chat;
 CREATE SCHEMA platform;
 
 -- ───────────────────────── User ─────────────────────────
@@ -108,6 +110,7 @@ CREATE TABLE trip.trips (
     deleted_at           timestamptz,
     version              int           NOT NULL DEFAULT 1,
     change_seq           bigint        NOT NULL DEFAULT 0,     -- seq cuối đã cấp cho platform.change_log (FR-SYNC-21)
+    chat_enabled         boolean       NOT NULL DEFAULT false, -- Owner bật / tắt chat nhóm (FR-CHAT-13, CHAT.md R1)
     -- end ≥ start, có end thì phải có start. Không giới hạn số ngày (bỏ mọi giới hạn 2026-11-19, sẽ xem lại).
     CHECK (end_date IS NULL OR (start_date IS NOT NULL AND end_date >= start_date))
 );
@@ -379,6 +382,19 @@ CREATE TABLE history.history_entries (
 );
 CREATE INDEX history_entries_trip_idx ON history.history_entries (trip_id, occurred_at DESC, event_id DESC);
 CREATE INDEX history_entries_trip_category_idx ON history.history_entries (trip_id, category, occurred_at DESC);
+
+-- ───────────────────────── Chat ─────────────────────────
+
+-- Bản chat text (CHAT.md §4.1). Lưu trữ trip → xoá cứng mọi tin của trip + change_log 'chat_messages' (BR-CHAT-04).
+CREATE TABLE chat.chat_messages (
+    id               uuid          PRIMARY KEY,                 -- client sinh (UUIDv7): gửi offline + idempotent
+    trip_id          uuid          NOT NULL REFERENCES trip.trips (id) ON DELETE CASCADE,
+    sender_member_id uuid          NOT NULL REFERENCES trip.trip_members (id),
+    body             varchar(2000) NOT NULL,                    -- lưu bản đã trim, 1–2.000 code point
+    version          int           NOT NULL DEFAULT 1,
+    created_at       timestamptz   NOT NULL DEFAULT now()       -- server gán, dùng để sắp xếp
+);
+CREATE INDEX chat_messages_trip_created ON chat.chat_messages (trip_id, created_at DESC, id DESC);
 
 -- ───────────────────────── Platform ─────────────────────────
 

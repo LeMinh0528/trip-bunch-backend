@@ -23,3 +23,10 @@ func Append(ctx context.Context, tx pgx.Tx, tripID uuid.UUID, entity string, id 
 		SELECT pg_notify('trip_events', $1::text || ':' || seq) FROM c`, tripID, entity, id, op, version)
 	return err
 }
+
+// JoinRequestChanged NOTIFYs trip_events "trip_id:jr:request_id": the realtime hub sends join_request.changed to
+// the trip's Owner only, with no change_log row (BACKEND_CONTRACTS §9.6). Delivered on commit, like Append.
+func JoinRequestChanged(ctx context.Context, tx pgx.Tx, tripID, requestID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT pg_notify('trip_events', $1::text || ':jr:' || $2::text)`, tripID, requestID)
+	return err
+}

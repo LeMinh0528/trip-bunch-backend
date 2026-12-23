@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"tripbunch/backend/internal/chat"
 	"tripbunch/backend/internal/expense"
 	"tripbunch/backend/internal/history"
 	"tripbunch/backend/internal/itinerary"
@@ -28,7 +29,8 @@ func registerV1(mux *http.ServeMux, s Services, tokens *auth.Tokens) {
 	authed := httpx.Auth(tokens.Verify)
 	public := func(pattern string, h handlerFunc) { mux.HandleFunc(pattern, h) }
 	private := func(pattern string, h handlerFunc) { mux.Handle(pattern, authed(http.HandlerFunc(h))) }
-	guests := newWindowLimit(5, time.Hour) // 5 guest sign-ins / IP / hour (BACKEND §12.1)
+	guests := newWindowLimit(5, time.Hour)      // 5 guest sign-ins / IP / hour (BACKEND §12.1)
+	messages := newWindowLimit(30, time.Minute) // 30 chat messages / member / trip / minute (CHAT.md R11)
 
 	// ── Auth ── (guest, oauth, refresh are security: [] in openapi)
 	public("POST /v1/auth/guest", func(w http.ResponseWriter, r *http.Request) {
@@ -697,6 +699,53 @@ func registerV1(mux *http.ServeMux, s Services, tokens *auth.Tokens) {
 		}
 		out, err := s.History.List(r.Context(), actor(r), in)
 		reply(w, r, http.StatusOK, out, err)
+	})
+
+	// ── Chat ──
+	private("PUT /v1/trips/{tripId}/chat", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		in := trip.SetChatInput{TripID: id}
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err := s.Trip.SetChat(r.Context(), actor(r), in)
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("GET /v1/trips/{tripId}/messages", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		in := chat.ListInput{TripID: id, Cursor: r.URL.Query().Get("cursor")}
+		if in.Limit, ok = queryInt(w, r, "limit"); !ok {
+			return
+		}
+		if r.URL.Query().Has("limit") && in.Limit == 0 {
+			httpx.WriteError(w, r, apperr.Validation(map[string]string{"limit": "must be 1-50"}))
+			return
+		}
+		out, err := s.Chat.List(r.Context(), actor(r), in)
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("POST /v1/trips/{tripId}/messages", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		// Before the transaction (CHAT.md §6.3); keyed by user + trip = member + trip.
+		if !messages.allow(actor(r).UserID.String() + ":" + id.String()) {
+			httpx.WriteError(w, r, apperr.New(apperr.RateLimited, "too many messages, try again in a minute"))
+			return
+		}
+		in := chat.SendInput{TripID: id}
+		if !decode(w, r, &in) {
+			return
+		}
+		out, created, err := s.Chat.Send(r.Context(), actor(r), in)
+		reply(w, r, createdStatus(created), out, err) // 200 on idempotent replay
 	})
 
 	// ── Sync ──

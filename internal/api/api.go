@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"tripbunch/backend/internal/chat"
 	"tripbunch/backend/internal/expense"
 	"tripbunch/backend/internal/history"
 	"tripbunch/backend/internal/itinerary"
@@ -42,6 +43,7 @@ type Services struct {
 	Sync       *syncdomain.Service
 	Realtime   *syncdomain.Hub
 	History    *history.Service
+	Chat       *chat.Service
 }
 
 // NewHandler returns the whole HTTP surface wrapped in the BACKEND §3 middleware chain.

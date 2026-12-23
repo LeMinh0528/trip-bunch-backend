@@ -12,7 +12,10 @@ import (
 	"tripbunch/backend/internal/platform/config"
 )
 
-//go:embed invite.html
+// ponytail: privacy.html / terms.html are copies of app/trip-bunch-web (alpha serves that folder from
+// Cloudflare Pages; go:embed cannot reach outside this package). Edit both, or move alpha onto this server.
+//
+//go:embed invite.html home.html privacy.html terms.html
 var webFiles embed.FS
 
 // registerWeb serves the non-/v1 endpoints browsers and OSes call on tripbunchapp.com (BACKEND §14).
@@ -54,6 +57,19 @@ func registerWeb(mux *http.ServeMux, cfg *config.Config) error {
 	}
 	mux.HandleFunc("GET /.well-known/assetlinks.json", staticJSON(assetLinks))
 	mux.HandleFunc("GET /.well-known/apple-app-site-association", staticJSON(aasa))
+
+	// Home page + privacy policy URLs required by the Google OAuth consent screen and both stores.
+	for pattern, file := range map[string]string{"GET /{$}": "home.html", "GET /privacy": "privacy.html", "GET /terms": "terms.html"} {
+		body, err := webFiles.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+			w.Write(body)
+		})
+	}
 
 	// Only reached when the app is not installed. Never looks the token up and never shows trip
 	// or member names; no deferred deep link in 1.0.0 (FR-MEM-14, SCR-016 §1.2).

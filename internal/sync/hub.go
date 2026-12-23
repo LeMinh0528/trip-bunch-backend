@@ -19,7 +19,8 @@ import (
 
 // Hub is the realtime side of Sync (FR-SYNC-07, BACKEND §8): clients open WSS /v1/ws with the access token,
 // send {"type":"subscribe","trip_id":…}, and get one RealtimeMessage per change_log row of that trip,
-// built for them by the same loaders as delta pull. Commits NOTIFY trip_events "trip_id:seq" (platform/changelog.Append).
+// built for them by the same loaders as delta pull. Commits NOTIFY trip_events "trip_id:seq" (platform/changelog.Append),
+// or "trip_id:jr:request_id" for join_request.changed to the Owner (changelog.JoinRequestChanged).
 //
 // ponytail: sockets in one map + mutex per process, sends in the LISTEN goroutine (a slow client delays
 // others up to sendTimeout); a separate realtime service only past ~50k connections (BACKEND §8).
@@ -69,6 +70,7 @@ var types = map[string][2]string{ // entity → {upsert, delete}
 	"place_votes":   {"place_votes.changed", "place_votes.changed"},
 	"expenses":      {"expense.upserted", "expense.deleted"},
 	"settlements":   {"settlement.updated", "settlement.updated"},
+	"chat_messages": {"chat.upserted", "chat.upserted"},
 }
 
 // Run LISTENs on trip_events until ctx ends, reconnecting after errors. Clients that missed messages
@@ -100,24 +102,59 @@ func (h *Hub) listen(ctx context.Context) error {
 			conn.Conn().Close(context.Background()) // never hand a LISTENing connection back to the pool
 			return err
 		}
-		trip, seqText, _ := strings.Cut(n.Payload, ":")
-		tripID, err1 := uuid.Parse(trip)
-		seq, err2 := strconv.ParseInt(seqText, 10, 64)
-		if err1 != nil || err2 != nil {
+		trip, rest, _ := strings.Cut(n.Payload, ":")
+		tripID, err := uuid.Parse(trip)
+		if err != nil {
 			continue
 		}
-		h.publish(ctx, tripID, seq)
+		if reqText, ok := strings.CutPrefix(rest, "jr:"); ok { // changelog.JoinRequestChanged
+			if reqID, err := uuid.Parse(reqText); err == nil {
+				h.publishJoinRequest(ctx, tripID, reqID)
+			}
+			continue
+		}
+		if seq, err := strconv.ParseInt(rest, 10, 64); err == nil {
+			h.publish(ctx, tripID, seq)
+		}
 	}
 }
 
-func (h *Hub) publish(ctx context.Context, tripID uuid.UUID, seq int64) {
+func (h *Hub) subscribers(tripID uuid.UUID) []*client {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	var cs []*client
 	for c := range h.subs[tripID] {
 		cs = append(cs, c)
 	}
-	h.mu.Unlock()
-	for _, c := range cs {
+	return cs
+}
+
+func (h *Hub) send(ctx context.Context, c *client, msg RealtimeMessage) {
+	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	if err := wsjson.Write(sendCtx, c.conn, msg); err != nil {
+		c.conn.Close(websocket.StatusPolicyViolation, "too slow")
+	}
+}
+
+// publishJoinRequest: join_request.changed (no seq / entity / data) to the subscribers who are the trip's Owner;
+// the app reloads its pending list (BACKEND_CONTRACTS §9.6).
+func (h *Hub) publishJoinRequest(ctx context.Context, tripID, requestID uuid.UUID) {
+	for _, c := range h.subscribers(tripID) {
+		var owner bool
+		if err := h.svc.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM trip.trip_members
+			WHERE trip_id = $1 AND user_id = $2 AND left_at IS NULL AND role = 'owner')`, tripID, c.userID).Scan(&owner); err != nil {
+			slog.WarnContext(ctx, "realtime join request owner check", "err", err)
+			continue
+		}
+		if owner {
+			h.send(ctx, c, RealtimeMessage{Type: "join_request.changed", TripID: tripID, Op: "upsert", ID: requestID})
+		}
+	}
+}
+
+func (h *Hub) publish(ctx context.Context, tripID uuid.UUID, seq int64) {
+	for _, c := range h.subscribers(tripID) {
 		it, ok, err := h.svc.change(ctx, tripID, seq, c.userID)
 		if err != nil {
 			// Left / removed / trip gone: stop sending (FR-SYNC-23). Anything else is logged.
@@ -137,11 +174,7 @@ func (h *Hub) publish(ctx context.Context, tripID uuid.UUID, seq int64) {
 				msg.Type = t[1]
 			}
 		}
-		sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-		if err := wsjson.Write(sendCtx, c.conn, msg); err != nil {
-			c.conn.Close(websocket.StatusPolicyViolation, "too slow")
-		}
-		cancel()
+		h.send(ctx, c, msg)
 	}
 }
 

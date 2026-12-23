@@ -9,6 +9,7 @@ import (
 
 	"tripbunch/backend/internal/platform/apperr"
 	"tripbunch/backend/internal/platform/auth"
+	"tripbunch/backend/internal/platform/changelog"
 	"tripbunch/backend/internal/platform/db"
 )
 
@@ -139,7 +140,10 @@ func (s *Service) CreateJoinRequest(ctx context.Context, actor auth.Actor, in Cr
 			VALUES ($1, $2, $3, $4, $5)`, id, lt.ID, actor.UserID, in.ClaimMemberID, in.DisplayName); err != nil {
 			return err
 		}
-		// TODO(worker): trip.join.requested through the River outbox (Sync realtime to the Owner, BACKEND §5).
+		// Realtime join_request.changed → the Owner's in-app banner (JOIN_FLOW J1). Push needs the worker (J2).
+		if err := changelog.JoinRequestChanged(ctx, tx, lt.ID, id); err != nil {
+			return err
+		}
 		out, err = s.joinRequest(ctx, tx, id)
 		return err
 	})
@@ -193,8 +197,10 @@ func (s *Service) CancelJoinRequest(ctx context.Context, actor auth.Actor, in Jo
 		if r.Status != "pending" {
 			return apperr.New(apperr.InvalidTransition, "request is "+r.Status)
 		}
-		_, err = tx.Exec(ctx, `UPDATE trip.join_requests SET status = 'cancelled', decided_at = now() WHERE id = $1`, r.ID)
-		return err
+		if _, err := tx.Exec(ctx, `UPDATE trip.join_requests SET status = 'cancelled', decided_at = now() WHERE id = $1`, r.ID); err != nil {
+			return err
+		}
+		return changelog.JoinRequestChanged(ctx, tx, r.TripID, r.ID) // drops off the Owner's pending list
 	})
 }
 

@@ -98,13 +98,13 @@ func (s *Service) checkFreeName(ctx context.Context, tx pgx.Tx, tripID, except u
 
 const tripCols = `t.id, t.title, t.description, t.icon, t.color, t.start_date::text, t.end_date::text,
 	t.destination_name, t.timezone, t.base_currency, t.status, t.created_at, t.updated_at, t.archived_at,
-	t.deleted_at, t.version, m.id, m.role, m.favorited_at`
+	t.deleted_at, t.version, t.chat_enabled, m.id, m.role, m.favorited_at`
 
 func scanTrip(r pgx.CollectableRow) (Trip, error) {
 	var t Trip
 	err := r.Scan(&t.ID, &t.Title, &t.Description, &t.Icon, &t.Color, &t.StartDate, &t.EndDate,
 		&t.DestinationName, &t.Timezone, &t.BaseCurrency, &t.Status, &t.CreatedAt, &t.UpdatedAt, &t.ArchivedAt,
-		&t.DeletedAt, &t.Version, &t.Me.MemberID, &t.Me.Role, &t.Me.FavoritedAt)
+		&t.DeletedAt, &t.Version, &t.ChatEnabled, &t.Me.MemberID, &t.Me.Role, &t.Me.FavoritedAt)
 	t.Me.IsFavorite = t.Me.FavoritedAt != nil
 	return t, err
 }

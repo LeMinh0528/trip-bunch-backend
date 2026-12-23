@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"tripbunch/backend/internal/chat"
 	"tripbunch/backend/internal/expense"
 	"tripbunch/backend/internal/itinerary"
 	"tripbunch/backend/internal/platform/apperr"
@@ -43,7 +44,7 @@ func setup(t *testing.T) (*Service, *trip.Service, *pgxpool.Pool) {
 	itin := itinerary.NewService(pool, trips)
 	trips.DatesChanged = itin.DatesChanged
 	exp := expense.NewService(pool, trips)
-	return NewService(pool, trips, itin, exp, settlement.NewService(pool, trips, exp)), trips, pool
+	return NewService(pool, trips, itin, exp, settlement.NewService(pool, trips, exp), chat.NewService(pool, trips)), trips, pool
 }
 
 func newUser(t *testing.T, pool *pgxpool.Pool, name string) auth.Actor {
@@ -227,6 +228,22 @@ func TestRealtime(t *testing.T) {
 	}
 	if msg.Type != "trip.upserted" || msg.Entity != "trips" || msg.Op != "upsert" || msg.TripID != created.Trip.ID || msg.Data.Title != title || msg.Seq == 0 {
 		t.Errorf("message = %+v", msg)
+	}
+
+	// A join request reaches the Owner as join_request.changed, outside change_log (JOIN_FLOW J1).
+	t.Cleanup(func() { pool.Exec(context.Background(), `DELETE FROM trip.join_requests WHERE trip_id = $1`, created.Trip.ID) })
+	phuc, name := newUser(t, pool, "Phúc"), "Phúc"
+	token := created.JoinLink.URL[len(created.JoinLink.URL)-22:]
+	req, err := trips.CreateJoinRequest(ctx, phuc, trip.CreateJoinRequestInput{Token: token, DisplayName: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jr map[string]any
+	if err := wsjson.Read(readCtx, conn, &jr); err != nil {
+		t.Fatal(err)
+	}
+	if jr["type"] != "join_request.changed" || jr["id"] != req.ID.String() || jr["trip_id"] != created.Trip.ID.String() || jr["seq"] != nil || jr["data"] != nil {
+		t.Errorf("join message = %v", jr)
 	}
 }
 

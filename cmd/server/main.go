@@ -22,6 +22,7 @@ import (
 	"github.com/riverqueue/river/rivermigrate"
 
 	"tripbunch/backend/internal/api"
+	"tripbunch/backend/internal/chat"
 	"tripbunch/backend/internal/expense"
 	"tripbunch/backend/internal/history"
 	"tripbunch/backend/internal/itinerary"
@@ -66,12 +67,17 @@ func run() error {
 	expenses := expense.NewService(pool, trips)
 	settlements := settlement.NewService(pool, trips, expenses)
 	trips.MemberRemoval = settlements
-	trips.StatusChanged = settlements.StatusChanged                                                      // trip.trip.status_changed → Settlement, same transaction (FR-SET-10/11)
+	trips.StatusChanged = settlements.StatusChanged // trip.trip.status_changed → Settlement, same transaction (FR-SET-10/11)
+	chats := chat.NewService(pool, trips)
+	trips.Archived = chats.DeleteAll                                                                     // trip.trip.archived → Chat, same transaction (BR-CHAT-04)
 	trips.MemberMerged = func(ctx context.Context, tx pgx.Tx, tripID, from, to, actor uuid.UUID) error { // trip.member.merged (FR-MEM-05)
 		if err := expenses.MergeMember(ctx, tx, tripID, from, to, actor); err != nil {
 			return err
 		}
-		return settlements.MergeMember(ctx, tx, tripID, from, to, actor)
+		if err := settlements.MergeMember(ctx, tx, tripID, from, to, actor); err != nil {
+			return err
+		}
+		return chats.MergeMember(ctx, tx, tripID, from, to, actor) // BR-CHAT-02
 	}
 	trips.BaseCurrency = expenses
 	users := user.NewService(pool, tokens, cfg.GoogleClientIDs)
@@ -91,7 +97,7 @@ func run() error {
 		return dates, err
 	}
 
-	syncs := sync.NewService(pool, trips, itineraries, expenses, settlements)
+	syncs := sync.NewService(pool, trips, itineraries, expenses, settlements, chats)
 	services := api.Services{
 		User:       users,
 		Trip:       trips,
@@ -101,6 +107,7 @@ func run() error {
 		Sync:       syncs,
 		Realtime:   sync.NewHub(syncs),
 		History:    history.NewService(pool, trips),
+		Chat:       chats,
 	}
 
 	queue, err := startRiver(ctx, pool, services.History, users, cfg.Mode.RunsWorker())

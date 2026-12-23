@@ -466,6 +466,11 @@ func (s *Service) setArchived(ctx context.Context, actor auth.Actor, tripID uuid
 			if err := cancelPendingRequests(ctx, tx, tripID); err != nil {
 				return err
 			}
+			if s.Archived != nil {
+				if err := s.Archived(ctx, tx, tripID); err != nil {
+					return err
+				}
+			}
 		}
 		if err := changelog.Append(ctx, tx, tripID, "trips", tripID, "upsert", &version); err != nil {
 			return err
@@ -474,6 +479,31 @@ func (s *Service) setArchived(ctx context.Context, actor auth.Actor, tripID uuid
 			return err
 		}
 		out, err = s.tripView(ctx, tx, tripID, a.MemberID)
+		return err
+	})
+	return out, err
+}
+
+// SetChat: Owner turns the group chat on / off (FR-CHAT-13, CHAT.md §6.1), until the trip is archived; any status.
+// Same value → the trip unchanged, nothing written. Not in History (R13); off keeps the messages (R6).
+func (s *Service) SetChat(ctx context.Context, actor auth.Actor, in SetChatInput) (Trip, error) {
+	var out Trip
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		a, err := s.assertCan(ctx, tx, actor, in.TripID, "chat.toggle")
+		if err != nil {
+			return err
+		}
+		if a.ChatEnabled != in.Enabled {
+			var version int
+			if err := tx.QueryRow(ctx, `UPDATE trip.trips SET chat_enabled = $2, updated_at = now(), version = version + 1
+				WHERE id = $1 RETURNING version`, in.TripID, in.Enabled).Scan(&version); err != nil {
+				return err
+			}
+			if err := changelog.Append(ctx, tx, in.TripID, "trips", in.TripID, "upsert", &version); err != nil {
+				return err
+			}
+		}
+		out, err = s.tripView(ctx, tx, in.TripID, a.MemberID)
 		return err
 	})
 	return out, err

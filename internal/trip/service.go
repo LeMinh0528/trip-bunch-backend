@@ -51,6 +51,10 @@ type StatusChangedFunc func(ctx context.Context, tx pgx.Tx, tripID uuid.UUID, fr
 // transaction (BR-EXP-03, BR-SET-04).
 type MemberMergedFunc func(ctx context.Context, tx pgx.Tx, tripID, from, to, actor uuid.UUID) error
 
+// ArchivedFunc is Chat's synchronous handler of trip.trip.archived (BR-CHAT-04): deletes the trip's messages in
+// the archive transaction; an error rolls the archive back.
+type ArchivedFunc func(ctx context.Context, tx pgx.Tx, tripID uuid.UUID) error
+
 type Service struct {
 	pool *pgxpool.Pool
 
@@ -62,6 +66,8 @@ type Service struct {
 	// settlement.Service.StatusChanged and the expense + settlement merge handlers (cmd/server).
 	StatusChanged StatusChangedFunc
 	MemberMerged  MemberMergedFunc
+	// chat.Service.DeleteAll (cmd/server); nil in tests without chat.
+	Archived ArchivedFunc
 
 	// Account names (Trip → User is the allowed direction, BACKEND §2.2).
 	Users *user.Service
@@ -92,6 +98,7 @@ type (
 		ArchivedAt      *time.Time      `json:"archived_at"`
 		DeletedAt       *time.Time      `json:"deleted_at"`
 		Version         int             `json:"version"`
+		ChatEnabled     bool            `json:"chat_enabled"`
 		Me              TripMe          `json:"me"`
 	}
 	TripMe struct {
@@ -280,6 +287,10 @@ type (
 		ClaimMemberID *uuid.UUID `json:"claim_member_id"`
 		DisplayName   *string    `json:"display_name"`
 	}
+	SetChatInput struct { // TripChatUpdate
+		TripID  uuid.UUID `json:"-"`
+		Enabled bool      `json:"enabled"`
+	}
 	ListJoinRequestsInput struct { // ?status
 		TripID uuid.UUID
 		Status string
@@ -328,6 +339,9 @@ var actions = map[string]rule{
 	"expense.create":                 {false, lockExpenses},
 	"settlement.mark_paid":           {false, lockArchived},
 	"settlement.act_for_placeholder": {true, lockArchived},
+	"chat.toggle":                    {true, lockArchived},
+	"chat.read":                      {false, lockArchived}, // + chat_enabled, checked by chat
+	"chat.send":                      {false, lockArchived}, // + chat_enabled, checked by chat
 }
 
 var (
@@ -347,6 +361,7 @@ type Access struct {
 	StartDate    *string
 	EndDate      *string
 	BaseCurrency string
+	ChatEnabled  bool
 }
 
 // AssertCan is the shared permission + lock check every domain calls first inside its
@@ -373,11 +388,11 @@ func (s *Service) assertCan(ctx context.Context, tx pgx.Tx, actor auth.Actor, tr
 	var mid *uuid.UUID
 	var role *string
 	err := tx.QueryRow(ctx, `
-		SELECT t.status, t.archived_at IS NOT NULL, t.version, t.start_date::text, t.end_date::text, t.base_currency, m.id, m.role
+		SELECT t.status, t.archived_at IS NOT NULL, t.version, t.start_date::text, t.end_date::text, t.base_currency, t.chat_enabled, m.id, m.role
 		FROM trip.trips t
 		LEFT JOIN trip.trip_members m ON m.trip_id = t.id AND m.user_id = $2 AND m.left_at IS NULL
 		WHERE t.id = $1 AND t.deleted_at IS NULL
-		FOR UPDATE OF t`, tripID, actor.UserID).Scan(&a.Status, &a.Archived, &a.Version, &a.StartDate, &a.EndDate, &a.BaseCurrency, &mid, &role)
+		FOR UPDATE OF t`, tripID, actor.UserID).Scan(&a.Status, &a.Archived, &a.Version, &a.StartDate, &a.EndDate, &a.BaseCurrency, &a.ChatEnabled, &mid, &role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Access{}, errNotFound
 	}

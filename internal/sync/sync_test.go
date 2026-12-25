@@ -19,6 +19,7 @@ import (
 	"tripbunch/backend/internal/itinerary"
 	"tripbunch/backend/internal/platform/apperr"
 	"tripbunch/backend/internal/platform/auth"
+	"tripbunch/backend/internal/prep"
 	"tripbunch/backend/internal/settlement"
 	"tripbunch/backend/internal/trip"
 	"tripbunch/backend/internal/user"
@@ -44,7 +45,7 @@ func setup(t *testing.T) (*Service, *trip.Service, *pgxpool.Pool) {
 	itin := itinerary.NewService(pool, trips)
 	trips.DatesChanged = itin.DatesChanged
 	exp := expense.NewService(pool, trips)
-	return NewService(pool, trips, itin, exp, settlement.NewService(pool, trips, exp), chat.NewService(pool, trips)), trips, pool
+	return NewService(pool, trips, itin, exp, settlement.NewService(pool, trips, exp), chat.NewService(pool, trips), prep.NewService(pool, trips)), trips, pool
 }
 
 func newUser(t *testing.T, pool *pgxpool.Pool, name string) auth.Actor {

@@ -71,6 +71,7 @@ var types = map[string][2]string{ // entity → {upsert, delete}
 	"expenses":      {"expense.upserted", "expense.deleted"},
 	"settlements":   {"settlement.updated", "settlement.updated"},
 	"chat_messages": {"chat.upserted", "chat.upserted"},
+	"prep_items":    {"prep_item.upserted", "prep_item.deleted"},
 }
 
 // Run LISTENs on trip_events until ctx ends, reconnecting after errors. Clients that missed messages

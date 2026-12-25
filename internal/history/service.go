@@ -56,7 +56,7 @@ type ListInput struct {
 	Limit    int
 }
 
-var categories = []string{"expense", "settlement", "trip", "member", "itinerary", "wishlist"}
+var categories = []string{"expense", "settlement", "trip", "member", "itinerary", "wishlist", "prep"}
 
 // List: newest occurred_at first (FR-HIS-01/04), any trip state and archived (FR-HIS-09), every active member
 // (FR-HIS-03). Limit 1–200, default 50.
@@ -163,6 +163,11 @@ var sources = map[string][2]string{
 	"trip.member.unassigned":        {"member", "member.unassigned"},
 	"trip.member.merged":            {"member", "member.merged"},
 	"trip.member.owner_transferred": {"member", "member.owner_transferred"},
+	"prep.item.created":             {"prep", "prep.created"},
+	"prep.item.assigned":            {"prep", "prep.assigned"},
+	"prep.item.done":                {"prep", "prep.done"},
+	"prep.item.undone":              {"prep", "prep.undone"},
+	"prep.item.deleted":             {"prep", "prep.deleted"},
 }
 
 func classify(e events.Event) (string, string) {

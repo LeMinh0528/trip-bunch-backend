@@ -14,6 +14,7 @@ import (
 	"tripbunch/backend/internal/platform/apperr"
 	"tripbunch/backend/internal/platform/auth"
 	"tripbunch/backend/internal/platform/httpx"
+	"tripbunch/backend/internal/prep"
 	"tripbunch/backend/internal/settlement"
 	"tripbunch/backend/internal/sync"
 	"tripbunch/backend/internal/trip"
@@ -746,6 +747,68 @@ func registerV1(mux *http.ServeMux, s Services, tokens *auth.Tokens) {
 		}
 		out, created, err := s.Chat.Send(r.Context(), actor(r), in)
 		reply(w, r, createdStatus(created), out, err) // 200 on idempotent replay
+	})
+
+	// ── Prep (SCR-036) ──
+	private("POST /v1/trips/{tripId}/prep-items", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "tripId")
+		if !ok {
+			return
+		}
+		in := prep.CreateInput{TripID: id}
+		if !decode(w, r, &in) {
+			return
+		}
+		out, created, err := s.Prep.Create(r.Context(), actor(r), in)
+		reply(w, r, createdStatus(created), out, err) // 200 on idempotent replay
+	})
+	private("PATCH /v1/prep-items/{itemId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "itemId")
+		if !ok {
+			return
+		}
+		in := prep.UpdateInput{ItemID: id}
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err := s.Prep.Update(r.Context(), actor(r), in)
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("DELETE /v1/prep-items/{itemId}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "itemId")
+		if !ok {
+			return
+		}
+		err := s.Prep.Delete(r.Context(), actor(r), prep.ItemRef{ItemID: id})
+		reply(w, r, http.StatusNoContent, nil, err)
+	})
+	private("PUT /v1/prep-items/{itemId}/done", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "itemId")
+		if !ok {
+			return
+		}
+		out, err := s.Prep.SetDone(r.Context(), actor(r), prep.ItemRef{ItemID: id, ClientAt: clientAt(r)})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("DELETE /v1/prep-items/{itemId}/done", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "itemId")
+		if !ok {
+			return
+		}
+		out, err := s.Prep.SetUndone(r.Context(), actor(r), prep.ItemRef{ItemID: id})
+		reply(w, r, http.StatusOK, out, err)
+	})
+	private("PUT /v1/prep-items/{itemId}/assignee", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r, "itemId")
+		if !ok {
+			return
+		}
+		in := prep.AssignInput{ItemID: id}
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err := s.Prep.Assign(r.Context(), actor(r), in)
+		reply(w, r, http.StatusOK, out, err)
 	})
 
 	// ── Sync ──

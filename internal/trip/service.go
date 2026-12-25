@@ -340,6 +340,7 @@ var actions = map[string]rule{
 	"settlement.mark_paid":           {false, lockArchived},
 	"settlement.act_for_placeholder": {true, lockArchived},
 	"chat.toggle":                    {true, lockArchived},
+	"prep.edit":                      {false, lockArchived}, // Chuẩn bị (SCR-036): editable after the trip ends, not when archived
 	"chat.read":                      {false, lockArchived}, // + chat_enabled, checked by chat
 	"chat.send":                      {false, lockArchived}, // + chat_enabled, checked by chat
 }

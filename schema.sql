@@ -11,6 +11,7 @@
 -- FK chéo schema chỉ cho trip_id và member_id (Data Contracts §1.1); user_id không có FK chéo.
 
 DROP SCHEMA IF EXISTS platform CASCADE;
+DROP SCHEMA IF EXISTS prep CASCADE;
 DROP SCHEMA IF EXISTS chat CASCADE;
 DROP SCHEMA IF EXISTS history CASCADE;
 DROP SCHEMA IF EXISTS settlement CASCADE;
@@ -28,6 +29,7 @@ CREATE SCHEMA expense;
 CREATE SCHEMA settlement;
 CREATE SCHEMA history;
 CREATE SCHEMA chat;
+CREATE SCHEMA prep;
 CREATE SCHEMA platform;
 
 -- ───────────────────────── User ─────────────────────────
@@ -230,6 +232,8 @@ CREATE TABLE itinerary.places (
                              'fuel', 'sight', 'entertainment', 'activity', 'tour', 'shopping', 'gift', 'spa', 'health',
                              'laundry', 'telecom', 'visa', 'insurance', 'tips', 'fees', 'other')),  -- 25 danh mục (FR-EXP-02), bắt buộc (FR-MAP-04)
     address              varchar(200),
+    lat                  double precision CHECK (lat BETWEEN -90 AND 90),       -- vị trí trên bản đồ (FR-MAP-30, đề xuất 2026-12-23):
+    lng                  double precision CHECK (lng BETWEEN -180 AND 180),     -- geocode địa chỉ trên máy hoặc ghim tay; API field `location`
     from_wishlist        boolean       NOT NULL DEFAULT false,                     -- tạo trong Wishlist (FR-MAP-10)
     created_by_member_id uuid          NOT NULL REFERENCES trip.trip_members (id),
     created_at           timestamptz   NOT NULL DEFAULT now(),
@@ -240,7 +244,8 @@ CREATE TABLE itinerary.places (
     -- của PATCH (BR-MAP-02) — field gửi lên có field_versions > version gốc của client → 409, còn lại merge.
     field_versions       jsonb         NOT NULL DEFAULT '{}',
     -- mục ngân sách danh mục `other` (FR-MAP-22); day_id null chỉ khi trip chưa có ngày (service kiểm). Place Wishlist giữ được giờ bắt đầu (2026-11-26)
-    CHECK (kind = 'place' OR category = 'other')
+    CHECK (kind = 'place' OR category = 'other'),
+    CHECK ((lat IS NULL) = (lng IS NULL))
 );
 CREATE INDEX places_trip_day_pos_idx ON itinerary.places (trip_id, day_id, position) WHERE deleted_at IS NULL;
 
@@ -372,7 +377,7 @@ CREATE INDEX settlement_events_settlement_idx ON settlement.settlement_events (s
 CREATE TABLE history.history_entries (
     event_id        uuid PRIMARY KEY,
     trip_id         uuid        NOT NULL REFERENCES trip.trips (id),
-    category        text        NOT NULL CHECK (category IN ('expense', 'settlement', 'trip', 'member', 'itinerary', 'wishlist')),
+    category        text        NOT NULL CHECK (category IN ('expense', 'settlement', 'trip', 'member', 'itinerary', 'wishlist', 'prep')),
                                                                -- Sau 1.0.0 thêm checkin
     type            varchar(64) NOT NULL,                      -- Domain Requirements §12.2
     actor_member_id uuid        REFERENCES trip.trip_members (id),           -- null = Hệ thống
@@ -395,6 +400,28 @@ CREATE TABLE chat.chat_messages (
     created_at       timestamptz   NOT NULL DEFAULT now()       -- server gán, dùng để sắp xếp
 );
 CREATE INDEX chat_messages_trip_created ON chat.chat_messages (trip_id, created_at DESC, id DESC);
+
+-- ───────────────────────── Prep ─────────────────────────
+
+-- Thẻ Chuẩn bị (SCR-036, 2026-12-25): việc cần làm + đồ mang chung, mỗi mục tối đa 1 người nhận. Sửa offline được:
+-- tạo idempotent theo id client; sửa / tick / người nhận ghi sau thắng. Người nhận đã rời trip đọc ra null.
+CREATE TABLE prep.prep_items (
+    id                   uuid        PRIMARY KEY,                 -- client sinh (UUIDv7)
+    trip_id              uuid        NOT NULL REFERENCES trip.trips (id) ON DELETE CASCADE,
+    kind                 text        NOT NULL CHECK (kind IN ('task', 'item')),
+    title                varchar(80) NOT NULL CHECK (length(btrim(title)) > 0),
+    note                 varchar(300),
+    assignee_member_id   uuid        REFERENCES trip.trip_members (id),
+    due_date             date        CHECK (due_date IS NULL OR kind = 'task'),
+    done_at              timestamptz,
+    done_by_member_id    uuid        REFERENCES trip.trip_members (id),
+    created_by_member_id uuid        NOT NULL REFERENCES trip.trip_members (id),
+    created_at           timestamptz NOT NULL DEFAULT now(),
+    updated_at           timestamptz NOT NULL DEFAULT now(),
+    deleted_at           timestamptz,
+    version              int         NOT NULL DEFAULT 1
+);
+CREATE INDEX prep_items_trip_idx ON prep.prep_items (trip_id) WHERE deleted_at IS NULL;
 
 -- ───────────────────────── Platform ─────────────────────────
 

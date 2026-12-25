@@ -30,6 +30,7 @@ import (
 	"tripbunch/backend/internal/platform/config"
 	"tripbunch/backend/internal/platform/db"
 	"tripbunch/backend/internal/platform/events"
+	"tripbunch/backend/internal/prep"
 	"tripbunch/backend/internal/settlement"
 	"tripbunch/backend/internal/sync"
 	"tripbunch/backend/internal/trip"
@@ -69,6 +70,7 @@ func run() error {
 	trips.MemberRemoval = settlements
 	trips.StatusChanged = settlements.StatusChanged // trip.trip.status_changed → Settlement, same transaction (FR-SET-10/11)
 	chats := chat.NewService(pool, trips)
+	preps := prep.NewService(pool, trips)
 	trips.Archived = chats.DeleteAll                                                                     // trip.trip.archived → Chat, same transaction (BR-CHAT-04)
 	trips.MemberMerged = func(ctx context.Context, tx pgx.Tx, tripID, from, to, actor uuid.UUID) error { // trip.member.merged (FR-MEM-05)
 		if err := expenses.MergeMember(ctx, tx, tripID, from, to, actor); err != nil {
@@ -77,7 +79,10 @@ func run() error {
 		if err := settlements.MergeMember(ctx, tx, tripID, from, to, actor); err != nil {
 			return err
 		}
-		return chats.MergeMember(ctx, tx, tripID, from, to, actor) // BR-CHAT-02
+		if err := chats.MergeMember(ctx, tx, tripID, from, to, actor); err != nil { // BR-CHAT-02
+			return err
+		}
+		return preps.MergeMember(ctx, tx, tripID, from, to, actor)
 	}
 	trips.BaseCurrency = expenses
 	users := user.NewService(pool, tokens, cfg.GoogleClientIDs)
@@ -97,7 +102,7 @@ func run() error {
 		return dates, err
 	}
 
-	syncs := sync.NewService(pool, trips, itineraries, expenses, settlements, chats)
+	syncs := sync.NewService(pool, trips, itineraries, expenses, settlements, chats, preps)
 	services := api.Services{
 		User:       users,
 		Trip:       trips,
@@ -108,6 +113,7 @@ func run() error {
 		Realtime:   sync.NewHub(syncs),
 		History:    history.NewService(pool, trips),
 		Chat:       chats,
+		Prep:       preps,
 	}
 
 	queue, err := startRiver(ctx, pool, services.History, users, cfg.Mode.RunsWorker())

@@ -27,6 +27,7 @@ import (
 	"tripbunch/backend/internal/platform/auth"
 	"tripbunch/backend/internal/platform/config"
 	"tripbunch/backend/internal/platform/httpx"
+	"tripbunch/backend/internal/prep"
 	"tripbunch/backend/internal/settlement"
 	syncdomain "tripbunch/backend/internal/sync"
 	"tripbunch/backend/internal/trip"
@@ -44,6 +45,7 @@ type Services struct {
 	Realtime   *syncdomain.Hub
 	History    *history.Service
 	Chat       *chat.Service
+	Prep       *prep.Service
 }
 
 // NewHandler returns the whole HTTP surface wrapped in the BACKEND §3 middleware chain.

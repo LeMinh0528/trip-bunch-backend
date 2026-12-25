@@ -20,6 +20,7 @@ import (
 	"tripbunch/backend/internal/platform/apperr"
 	"tripbunch/backend/internal/platform/auth"
 	"tripbunch/backend/internal/platform/db"
+	"tripbunch/backend/internal/prep"
 	"tripbunch/backend/internal/settlement"
 	"tripbunch/backend/internal/trip"
 )
@@ -34,6 +35,7 @@ type Service struct {
 	expenses  *expense.Service
 	settles   *settlement.Service
 	chat      *chat.Service
+	prep      *prep.Service
 	loaders   map[string]loader
 	order     []string // snapshot order: parents before children
 }
@@ -52,8 +54,8 @@ type viewer struct {
 	tripID, userID, memberID uuid.UUID
 }
 
-func NewService(pool *pgxpool.Pool, trips *trip.Service, itin *itinerary.Service, exp *expense.Service, st *settlement.Service, ch *chat.Service) *Service {
-	s := &Service{pool: pool, trips: trips, itinerary: itin, expenses: exp, settles: st, chat: ch}
+func NewService(pool *pgxpool.Pool, trips *trip.Service, itin *itinerary.Service, exp *expense.Service, st *settlement.Service, ch *chat.Service, pr *prep.Service) *Service {
+	s := &Service{pool: pool, trips: trips, itinerary: itin, expenses: exp, settles: st, chat: ch, prep: pr}
 	// One entry per ChangeEntity (BACKEND §4.2).
 	s.loaders = map[string]loader{
 		"trips": func(ctx context.Context, tx pgx.Tx, v viewer, _ []uuid.UUID) (map[uuid.UUID]entry, error) {
@@ -115,6 +117,14 @@ func NewService(pool *pgxpool.Pool, trips *trip.Service, itin *itinerary.Service
 			}
 			return out, err
 		},
+		"prep_items": func(ctx context.Context, tx pgx.Tx, v viewer, ids []uuid.UUID) (map[uuid.UUID]entry, error) {
+			ps, err := s.prep.SyncItems(ctx, tx, v.tripID, ids)
+			out := make(map[uuid.UUID]entry, len(ps))
+			for _, p := range ps {
+				out[p.ID] = entry{p, &p.Version}
+			}
+			return out, err
+		},
 		// Delta pull / realtime only, never called with ids nil: not in s.order (chat loads via GET /messages).
 		"chat_messages": func(ctx context.Context, tx pgx.Tx, v viewer, ids []uuid.UUID) (map[uuid.UUID]entry, error) {
 			ms, err := s.chat.SyncMessages(ctx, tx, v.tripID, ids)
@@ -125,7 +135,7 @@ func NewService(pool *pgxpool.Pool, trips *trip.Service, itin *itinerary.Service
 			return out, err
 		},
 	}
-	s.order = []string{"trips", "trip_members", "trip_fx_rates", "trip_days", "places", "place_votes", "expenses", "settlements"}
+	s.order = []string{"trips", "trip_members", "trip_fx_rates", "trip_days", "places", "place_votes", "expenses", "settlements", "prep_items"}
 	return s
 }
 

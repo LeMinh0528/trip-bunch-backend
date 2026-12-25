@@ -65,6 +65,7 @@ type (
 		URL                *string         `json:"url"`
 		Category           string          `json:"category"`
 		Address            *string         `json:"address"`
+		Location           *LatLng         `json:"location"` // from the address on the device, or a pin (FR-MAP-30, proposed)
 		FromWishlist       bool            `json:"from_wishlist"`
 		CreatedByMemberID  uuid.UUID       `json:"created_by_member_id"`
 		CreatedAt          time.Time       `json:"created_at"`
@@ -73,6 +74,10 @@ type (
 		Version            int             `json:"version"`
 
 		fieldVersions map[string]int // places.field_versions (BR-MAP-02), not in the API
+	}
+	LatLng struct {
+		Lat float64 `json:"lat"`
+		Lng float64 `json:"lng"`
 	}
 	EstimatedCost struct {
 		Label    *string `json:"label,omitempty"` // absent for budget_item (FR-MAP-20)
@@ -135,6 +140,7 @@ type (
 		URL                *string         `json:"url"`
 		Category           string          `json:"category"`
 		Address            *string         `json:"address"`
+		Location           *LatLng         `json:"location"`
 	}
 	UpdatePlaceInput struct { // PlaceUpdate: only the changed fields + the client's version
 		PlaceID            uuid.UUID                 `json:"-"`
@@ -150,6 +156,7 @@ type (
 		URL                trip.Opt[string]          `json:"url"`
 		Category           trip.Opt[string]          `json:"category"`
 		Address            trip.Opt[string]          `json:"address"`
+		Location           trip.Opt[LatLng]          `json:"location"`
 	}
 	DeletePlaceInput struct { // ?version
 		PlaceID uuid.UUID
@@ -205,7 +212,7 @@ func days(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]TripDay,
 
 const placeCols = `p.id, p.trip_id, p.day_id, p.position, p.name, p.kind, to_char(p.planned_start_time, 'HH24:MI'),
 	p.planned_duration_min, p.note, p.url, p.category, p.address, p.from_wishlist, p.created_by_member_id,
-	p.created_at, p.updated_at, p.deleted_at, p.version, p.field_versions`
+	p.created_at, p.updated_at, p.deleted_at, p.version, p.field_versions, p.lat, p.lng`
 
 // places loads places (table alias p) with their estimated costs, ordered by day then position.
 func places(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]Place, error) {
@@ -213,9 +220,14 @@ func places(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]Place,
 		` ORDER BY p.day_id NULLS FIRST, p.position, p.id`, args...)
 	ps, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Place, error) {
 		var p Place
-		return p, r.Scan(&p.ID, &p.TripID, &p.DayID, &p.Position, &p.Name, &p.Kind, &p.PlannedStartTime,
+		var lat, lng *float64
+		err := r.Scan(&p.ID, &p.TripID, &p.DayID, &p.Position, &p.Name, &p.Kind, &p.PlannedStartTime,
 			&p.PlannedDurationMin, &p.Note, &p.URL, &p.Category, &p.Address, &p.FromWishlist, &p.CreatedByMemberID,
-			&p.CreatedAt, &p.UpdatedAt, &p.DeletedAt, &p.Version, &p.fieldVersions)
+			&p.CreatedAt, &p.UpdatedAt, &p.DeletedAt, &p.Version, &p.fieldVersions, &lat, &lng)
+		if lat != nil && lng != nil {
+			p.Location = &LatLng{*lat, *lng}
+		}
+		return p, err
 	})
 	if err != nil || len(ps) == 0 {
 		return []Place{}, err
@@ -383,11 +395,12 @@ type placeData struct {
 	URL      *string
 	Category string
 	Address  *string
+	Location *LatLng
 }
 
 func dataOf(p Place) placeData {
 	return placeData{p.DayID, p.Position, p.Name, p.Kind, p.PlannedStartTime, p.PlannedDurationMin, p.EstimatedCosts,
-		p.Note, p.URL, p.Category, p.Address}
+		p.Note, p.URL, p.Category, p.Address, p.Location}
 }
 
 // normalize trims texts and applies the budget_item rule category = other (FR-MAP-22), then validates.
@@ -419,6 +432,9 @@ func (d *placeData) normalize(f fields) {
 	d.Address = f.optText("address", d.Address, 200)
 	if d.URL = f.optText("url", d.URL, 2000); d.URL != nil && !urlRe.MatchString(*d.URL) {
 		f["url"] = "must be an http or https link"
+	}
+	if l := d.Location; l != nil && (l.Lat < -90 || l.Lat > 90 || l.Lng < -180 || l.Lng > 180) {
+		f["location"] = "lat must be -90..90 and lng -180..180"
 	}
 	if d.Costs == nil {
 		d.Costs = []EstimatedCost{}
@@ -453,7 +469,16 @@ func (d *placeData) normalize(f fields) {
 func (d placeData) equal(o placeData) bool {
 	return eqUUID(d.DayID, o.DayID) && d.Position == o.Position && d.Name == o.Name && d.Kind == o.Kind &&
 		eqPtr(d.Start, o.Start) && eqPtr(d.Duration, o.Duration) && eqCosts(d.Costs, o.Costs) &&
-		eqPtr(d.Note, o.Note) && eqPtr(d.URL, o.URL) && d.Category == o.Category && eqPtr(d.Address, o.Address)
+		eqPtr(d.Note, o.Note) && eqPtr(d.URL, o.URL) && d.Category == o.Category && eqPtr(d.Address, o.Address) &&
+		eqPtr(d.Location, o.Location)
+}
+
+// latLng splits a location into the lat / lng columns (both null when unset).
+func latLng(l *LatLng) (lat, lng *float64) {
+	if l == nil {
+		return nil, nil
+	}
+	return &l.Lat, &l.Lng
 }
 
 func eqPtr[T comparable](a, b *T) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }

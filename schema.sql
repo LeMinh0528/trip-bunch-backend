@@ -234,6 +234,7 @@ CREATE TABLE itinerary.places (
     address              varchar(200),
     lat                  double precision CHECK (lat BETWEEN -90 AND 90),       -- vị trí trên bản đồ (FR-MAP-30, đề xuất 2026-12-23):
     lng                  double precision CHECK (lng BETWEEN -180 AND 180),     -- geocode địa chỉ trên máy hoặc ghim tay; API field `location`
+    location_manual      boolean       NOT NULL DEFAULT false,                     -- ghim đặt tay: đổi địa chỉ không tự tìm lại (`location.manual`)
     from_wishlist        boolean       NOT NULL DEFAULT false,                     -- tạo trong Wishlist (FR-MAP-10)
     created_by_member_id uuid          NOT NULL REFERENCES trip.trip_members (id),
     created_at           timestamptz   NOT NULL DEFAULT now(),

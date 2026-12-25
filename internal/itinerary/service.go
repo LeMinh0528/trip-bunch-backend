@@ -76,8 +76,9 @@ type (
 		fieldVersions map[string]int // places.field_versions (BR-MAP-02), not in the API
 	}
 	LatLng struct {
-		Lat float64 `json:"lat"`
-		Lng float64 `json:"lng"`
+		Lat    float64 `json:"lat"`
+		Lng    float64 `json:"lng"`
+		Manual bool    `json:"manual"` // pin placed by hand: the address no longer re-geocodes it (SCR-007)
 	}
 	EstimatedCost struct {
 		Label    *string `json:"label,omitempty"` // absent for budget_item (FR-MAP-20)
@@ -212,7 +213,7 @@ func days(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]TripDay,
 
 const placeCols = `p.id, p.trip_id, p.day_id, p.position, p.name, p.kind, to_char(p.planned_start_time, 'HH24:MI'),
 	p.planned_duration_min, p.note, p.url, p.category, p.address, p.from_wishlist, p.created_by_member_id,
-	p.created_at, p.updated_at, p.deleted_at, p.version, p.field_versions, p.lat, p.lng`
+	p.created_at, p.updated_at, p.deleted_at, p.version, p.field_versions, p.lat, p.lng, p.location_manual`
 
 // places loads places (table alias p) with their estimated costs, ordered by day then position.
 func places(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]Place, error) {
@@ -221,11 +222,12 @@ func places(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]Place,
 	ps, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Place, error) {
 		var p Place
 		var lat, lng *float64
+		var manual bool
 		err := r.Scan(&p.ID, &p.TripID, &p.DayID, &p.Position, &p.Name, &p.Kind, &p.PlannedStartTime,
 			&p.PlannedDurationMin, &p.Note, &p.URL, &p.Category, &p.Address, &p.FromWishlist, &p.CreatedByMemberID,
-			&p.CreatedAt, &p.UpdatedAt, &p.DeletedAt, &p.Version, &p.fieldVersions, &lat, &lng)
+			&p.CreatedAt, &p.UpdatedAt, &p.DeletedAt, &p.Version, &p.fieldVersions, &lat, &lng, &manual)
 		if lat != nil && lng != nil {
-			p.Location = &LatLng{*lat, *lng}
+			p.Location = &LatLng{*lat, *lng, manual}
 		}
 		return p, err
 	})
@@ -473,12 +475,12 @@ func (d placeData) equal(o placeData) bool {
 		eqPtr(d.Location, o.Location)
 }
 
-// latLng splits a location into the lat / lng columns (both null when unset).
-func latLng(l *LatLng) (lat, lng *float64) {
+// latLng splits a location into the lat / lng / location_manual columns (null, null, false when unset).
+func latLng(l *LatLng) (lat, lng *float64, manual bool) {
 	if l == nil {
-		return nil, nil
+		return nil, nil, false
 	}
-	return &l.Lat, &l.Lng
+	return &l.Lat, &l.Lng, l.Manual
 }
 
 func eqPtr[T comparable](a, b *T) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }

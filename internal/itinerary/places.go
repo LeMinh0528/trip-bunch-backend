@@ -68,13 +68,13 @@ func (s *Service) CreatePlace(ctx context.Context, actor auth.Actor, in CreatePl
 		if err := checkDay(ctx, tx, in.TripID, d.DayID); err != nil {
 			return err
 		}
-		lat, lng := latLng(d.Location)
+		lat, lng, manual := latLng(d.Location)
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO itinerary.places (id, trip_id, day_id, position, name, kind, planned_start_time, planned_duration_min,
-				note, url, category, address, from_wishlist, created_by_member_id, lat, lng)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::time, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+				note, url, category, address, from_wishlist, created_by_member_id, lat, lng, location_manual)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::time, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
 			in.ID, in.TripID, d.DayID, d.Position, d.Name, d.Kind, d.Start, d.Duration,
-			d.Note, d.URL, d.Category, d.Address, d.DayID == nil, a.MemberID, lat, lng); err != nil {
+			d.Note, d.URL, d.Category, d.Address, d.DayID == nil, a.MemberID, lat, lng, manual); err != nil {
 			return err
 		}
 		if err := insertCosts(ctx, tx, in.ID, d.Costs); err != nil {
@@ -205,13 +205,14 @@ func (s *Service) UpdatePlace(ctx context.Context, actor auth.Actor, in UpdatePl
 		for name := range changed {
 			fv[name] = version
 		}
-		lat, lng := latLng(next.Location)
+		lat, lng, manual := latLng(next.Location)
 		if _, err := tx.Exec(ctx, `
 			UPDATE itinerary.places SET day_id = $2, position = $3, name = $4, kind = $5, planned_start_time = $6::time,
 				planned_duration_min = $7, note = $8, url = $9, category = $10, address = $11,
-				updated_at = now(), version = $12, field_versions = $13, lat = $14, lng = $15
+				updated_at = now(), version = $12, field_versions = $13, lat = $14, lng = $15,
+				location_manual = $16
 			WHERE id = $1`, in.PlaceID, next.DayID, next.Position, next.Name, next.Kind, next.Start, next.Duration,
-			next.Note, next.URL, next.Category, next.Address, version, fv, lat, lng); err != nil {
+			next.Note, next.URL, next.Category, next.Address, version, fv, lat, lng, manual); err != nil {
 			return err
 		}
 		if changed["estimated_costs"] {
